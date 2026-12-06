@@ -1,58 +1,36 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { BaseQuery } from '.'
-import {
-  ChallengeOtpRequest,
-  ChallengeOtpResponse,
-  OtpVerifyRequest,
-  SetupOtpResponse,
-  VerifyOtpResponse,
-} from './api.interface'
+import type { BaseQuery } from '.'
+import type { Schemas } from './api.client'
 
-export const useSetupOtp = ({ realm, token }: BaseQuery & { token?: string | null }) => {
+export const useSetupOtp = ({ realm, enabled = true }: BaseQuery & { enabled?: boolean }) => {
   return useQuery({
-    queryKey: ['setup-otp'],
-    queryFn: async (): Promise<SetupOtpResponse> => {
-      const response = await window.axios.get<SetupOtpResponse>(
-        `/realms/${realm}/login-actions/setup-otp`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      )
-
-      return response.data
+    queryKey: ['setup-otp', realm ?? 'master'],
+    queryFn: async (): Promise<Schemas.SetupOtpResponse> => {
+      return window.tanstackApi.client.get('/realms/{realm_name}/login-actions/setup-otp', {
+        path: { realm_name: realm ?? 'master' },
+      })
     },
-    enabled: !!token,
+    enabled,
   })
 }
 
 export interface VerifyOtpRequest {
-  data: OtpVerifyRequest
-  token: string
+  data: Schemas.OtpVerifyRequest
 }
 
 export const useVerifyOtp = () => {
   return useMutation({
-    mutationFn: async ({ realm, data, token }: BaseQuery & VerifyOtpRequest) => {
-      const response = await window.axios.post<VerifyOtpResponse>(
-        `/realms/${realm}/login-actions/verify-otp`,
-        data,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      )
-
-      return response.data
+    mutationFn: async ({ realm, data }: BaseQuery & VerifyOtpRequest) => {
+      return window.tanstackApi.client.post('/realms/{realm_name}/login-actions/verify-otp', {
+        path: { realm_name: realm ?? 'master' },
+        body: data,
+      })
     },
   })
 }
 
 export interface MutationChallengeOtpRequest {
-  data: ChallengeOtpRequest
-  token: string
+  data: Schemas.ChallengeOtpRequest
 }
 
 export const useChallengeOtp = () => {
@@ -60,26 +38,40 @@ export const useChallengeOtp = () => {
     mutationFn: async ({
       realm,
       data,
-      token,
-    }: BaseQuery & MutationChallengeOtpRequest): Promise<ChallengeOtpResponse> => {
-      const response = await window.axios.post<ChallengeOtpResponse>(
-        `/realms/${realm}/login-actions/challenge-otp`,
-        data,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      )
-
-      return response.data
+    }: BaseQuery & MutationChallengeOtpRequest): Promise<Schemas.ChallengeOtpResponse> => {
+      return window.tanstackApi.client.post('/realms/{realm_name}/login-actions/challenge-otp', {
+        path: { realm_name: realm ?? 'master' },
+        body: data,
+      })
     },
   })
 }
 
+export const useSendMagicLink = () => {
+  return useMutation({
+    ...window.tanstackApi.mutation('post', '/realms/{realm_name}/login-actions/send-magic-link')
+      .mutationOptions,
+  })
+}
+
+export const useVerifyMagicLink = () => {
+  return useMutation({
+    ...window.tanstackApi.mutation('get', '/realms/{realm_name}/login-actions/verify-magic-link')
+      .mutationOptions,
+  })
+}
+
+export interface UpdatePasswordRequest {
+  data: Schemas.UpdatePasswordRequest
+}
+
 export const useUpdatePassword = () => {
   return useMutation({
-    ...window.tanstackApi.mutation('post', '/realms/{realm_name}/login-actions/update-password')
-      .mutationOptions,
+    mutationFn: async ({ realm, data }: BaseQuery & UpdatePasswordRequest) => {
+      return window.tanstackApi.client.post('/realms/{realm_name}/login-actions/update-password', {
+        path: { realm_name: realm ?? 'master' },
+        body: data,
+      })
+    },
   })
 }

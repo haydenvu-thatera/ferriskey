@@ -1,12 +1,18 @@
 use crate::domain::{
-    authentication::value_objects::Identity,
-    common::entities::app_errors::CoreError,
-    identity_provider::{
+    abyss::identity_provider::{
         entities::{
-            CreateIdentityProviderInput, DeleteIdentityProviderInput, GetIdentityProviderInput,
-            IdentityProvider, ListIdentityProvidersInput, UpdateIdentityProviderInput,
+            CreateIdentityProviderInput, DeleteIdentityProviderInput,
+            DeleteIdentityProviderLinkInput, GetIdentityProviderInput, IdentityProvider,
+            IdentityProviderFilter, IdentityProviderLinkView, IdentityProviderSortField,
+            ListIdentityProviderLinksInput, ListIdentityProvidersInput,
+            UpdateIdentityProviderInput,
         },
         ports::IdentityProviderService,
+    },
+    authentication::value_objects::Identity,
+    common::{
+        entities::app_errors::CoreError,
+        pagination::{Page, PageRequest},
     },
 };
 
@@ -37,9 +43,10 @@ impl IdentityProviderService for ApplicationService {
         &self,
         identity: Identity,
         input: ListIdentityProvidersInput,
-    ) -> Result<Vec<IdentityProvider>, CoreError> {
+        request: PageRequest<IdentityProviderFilter, IdentityProviderSortField>,
+    ) -> Result<Page<IdentityProvider>, CoreError> {
         self.identity_provider_service
-            .list_identity_providers(identity, input)
+            .list_identity_providers(identity, input, request)
             .await
     }
 
@@ -60,6 +67,26 @@ impl IdentityProviderService for ApplicationService {
     ) -> Result<(), CoreError> {
         self.identity_provider_service
             .delete_identity_provider(identity, input)
+            .await
+    }
+
+    async fn list_identity_provider_links(
+        &self,
+        identity: Identity,
+        input: ListIdentityProviderLinksInput,
+    ) -> Result<Vec<IdentityProviderLinkView>, CoreError> {
+        self.identity_provider_service
+            .list_identity_provider_links(identity, input)
+            .await
+    }
+
+    async fn delete_identity_provider_link(
+        &self,
+        identity: Identity,
+        input: DeleteIdentityProviderLinkInput,
+    ) -> Result<(), CoreError> {
+        self.identity_provider_service
+            .delete_identity_provider_link(identity, input)
             .await
     }
 }

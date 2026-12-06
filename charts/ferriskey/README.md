@@ -1,6 +1,6 @@
 # ferriskey
 
-![Version: 0.2.0](https://img.shields.io/badge/Version-0.2.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.2.0](https://img.shields.io/badge/AppVersion-0.2.0-informational?style=flat-square)
+![Version: 0.12.0](https://img.shields.io/badge/Version-0.12.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.12.0](https://img.shields.io/badge/AppVersion-0.12.0-informational?style=flat-square)
 
 A Helm chart for Ferriskey
 
@@ -16,6 +16,8 @@ A Helm chart for Ferriskey
 helm repo add ferriskey oci://ghcr.io/ferriskey/charts
 helm install ferriskey ferriskey/ferriskey
 ```
+
+With Helm, the database migrations job is executed as a `post-install` and `pre-upgrade` hook, so it is recreated on each upgrade instead of being patched in place.
 
 #### ArgoCD
 
@@ -55,6 +57,8 @@ helm install ferriskey ferriskey/ferriskey \
     --set database.passwordSecret.name=$SECRET_NAME \
     --set postgresql.enabled=false
 ```
+
+With Helm, the database migrations job is executed as a `post-install` and `pre-upgrade` hook, so it is recreated on each upgrade instead of being patched in place.
 
 #### ArgoCD
 
@@ -137,7 +141,7 @@ Example:
 | api.runtimeClassName | string | `nil` | Runtime class name for the API pods. |
 | api.schedulerName | string | `nil` | Scheduler name for the API pods. |
 | api.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true}` | Security context for the API container. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#securitycontext-v1-core |
-| api.server.allowedOrigins | list | `[]` | Allowed origins for the server. |
+| api.server.allowedOrigins | list | `[]` | Origins always allowed to call the API from a browser, on every route. Per-client web origins only cover realm-scoped routes, so a console served from a different origin than the API must keep its origin here: /config, the health probes and the API docs carry no realm and can be allowed by nothing else. |
 | api.server.port | int | `3333` | Port for the server. |
 | api.server.rootPath | string | `"/api"` | Root path for the server. If you edit it, you need to update the liveness and readiness probes. |
 | api.service.annotations | object | `{}` | Annotations on the service for the API pods. |
@@ -285,10 +289,13 @@ Example:
 | databaseMigrations.ttlSecondsAfterFinished | int | `nil` | TTL seconds after finished for the database migrations job. If you're not using ArgoCD, set this to `0`. |
 | databaseMigrations.volumeMounts | list | `[]` | Volume mounts for the database migrations job container. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#volumemount-v1-core |
 | databaseMigrations.volumes | list | `[]` | Volumes for the database migrations job pods. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#volume-v1-core |
+| gatewayAPI.httpRoute.annotations | object | `{}` | Annotations on the HTTPRoute. |
+| gatewayAPI.httpRoute.enabled | bool | `false` | Enable the HTTPRoute. |
+| gatewayAPI.httpRoute.labels | object | `{}` | Labels on the HTTPRoute. |
+| gatewayAPI.httpRoute.parentRefs | list | `[]` | Parent references for the HTTPRoute. Must be non-empty when gatewayAPI.httpRoute.enabled is true. |
 | ingress.annotations | object | `{}` | Annotations on the ingress. |
 | ingress.class | string | `nil` | Ingress class. |
 | ingress.enabled | bool | `false` | Enable the ingress. |
-| ingress.host | string | `nil` | Host for the ingress. |
 | ingress.labels | object | `{}` | Labels on the ingress. |
 | ingress.tls | list | `[]` | TLS configuration for the ingress. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#ingresstls-v1-networking-k8s-io |
 | nameOverride | string | `nil` | Override the name of the release. |
@@ -369,12 +376,14 @@ Example:
 | postgresql.updateStrategy | object | `{}` | Update strategy for the PostgreSQL workload. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#statefulsetupdatestrategy-v1-apps |
 | postgresql.volumeMounts | list | `[]` | Volume mounts for the PostgreSQL container. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#volumemount-v1-core |
 | postgresql.volumes | list | `[]` | Volumes for the PostgreSQL pods. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#volume-v1-core |
+| publicHost | string | `nil` | Public hostname for the application, independent of the exposure mechanism. is required when `ingress.enabled` is `true` or `gatewayAPI.httpRoute.enabled` is `true` to compute the default host for the ingress resources. |
 | webapp.affinity | object | `{}` | Affinity for the webapp pods. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#affinity-v1-core |
 | webapp.annotations | object | `{}` | Annotations on webapp workloads. |
 | webapp.api.protocol | string | `"https"` | Protocol for the API. Ignored if `webapp.api.url` is set. |
 | webapp.api.url | string | `nil` | URL for the API. Default computed from the ingress configuration. |
 | webapp.args | list | `[]` | Arguments for the webapp container. |
 | webapp.command | list | `[]` | Command for the webapp container. |
+| webapp.configJsonName | string | `nil` | Name of the runtime ConfigMap (key `runtime.json`) mounted as /usr/share/nginx/html/runtime.json. Default is `<release>-webapp-config`. |
 | webapp.dnsConfig | object | `{}` | DNS config for the webapp workload. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#poddnsconfig-v1-core |
 | webapp.emptyDirSize | string | `nil` | EmptyDir size for the webapp workload. |
 | webapp.env | list | `[]` | Environment variables for the webapp container. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#envvar-v1-core |

@@ -21,19 +21,17 @@ where
 {
     async fn can_create_federation_provider(
         &self,
-        identity: Identity,
-        target_realm: Realm,
+        identity: &Identity,
+        target_realm: &Realm,
     ) -> Result<bool, CoreError> {
-        let user = self.get_user_from_identity(&identity).await?;
+        let user = self.get_user_from_identity(identity).await?;
 
         let permissions = self
-            .get_permission_for_target_realm(&user, &target_realm)
+            .get_permission_for_target_realm(&user, target_realm)
             .await?;
 
-        let has_permission = Permissions::has_one_of_permissions(
-            &permissions.iter().cloned().collect::<Vec<Permissions>>(),
-            &[Permissions::ManageRealm],
-        );
+        let has_permission =
+            Permissions::has_one_of_permissions(&permissions, &[Permissions::ManageRealm]);
 
         Ok(has_permission)
     }
@@ -41,16 +39,16 @@ where
     async fn can_view_federation_provider(
         &self,
         identity: &Identity,
-        target_realm: Realm,
+        target_realm: &Realm,
     ) -> Result<bool, CoreError> {
         let user = self.get_user_from_identity(identity).await?;
 
         let permissions = self
-            .get_permission_for_target_realm(&user, &target_realm)
+            .get_permission_for_target_realm(&user, target_realm)
             .await?;
 
         let has_permission = Permissions::has_one_of_permissions(
-            &permissions.iter().cloned().collect::<Vec<Permissions>>(),
+            &permissions,
             &[Permissions::ManageRealm, Permissions::ViewRealm],
         );
 
@@ -60,20 +58,18 @@ where
     async fn can_update_federation_provider(
         &self,
         identity: &Identity,
-        target_realm: Realm,
+        target_realm: &Realm,
     ) -> Result<bool, CoreError> {
         let user = self.get_user_from_identity(identity).await?;
 
         let permissions = self
-            .get_permission_for_target_realm(&user, &target_realm)
+            .get_permission_for_target_realm(&user, target_realm)
             .await?;
 
         info!("permissions: {:?}", permissions);
 
-        let has_permission = Permissions::has_one_of_permissions(
-            &permissions.iter().cloned().collect::<Vec<Permissions>>(),
-            &[Permissions::ManageRealm],
-        );
+        let has_permission =
+            Permissions::has_one_of_permissions(&permissions, &[Permissions::ManageRealm]);
 
         Ok(has_permission)
     }
@@ -81,7 +77,7 @@ where
     async fn can_delete_federation_provider(
         &self,
         identity: &Identity,
-        target_realm: Realm,
+        target_realm: &Realm,
     ) -> Result<bool, CoreError> {
         self.can_update_federation_provider(identity, target_realm)
             .await

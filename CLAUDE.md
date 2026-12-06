@@ -7,8 +7,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 FerrisKey is a modern, open-source Identity & Access Management (IAM) system built in Rust with a hexagonal architecture. It consists of:
 - **core** - Business logic and domain entities (hexagonal architecture)
 - **api** - HTTP API layer built with Axum
-- **operator** - Kubernetes operator
 - **front** - React/TypeScript frontend (Vite, TailwindCSS, Radix UI)
+
+## Attribution
+
+Follow [AI_POLICY.md](./AI_POLICY.md). Do not add a `Co-authored-by`, `Generated-by` or `Assisted-by` line for yourself to a commit, and do not add a "generated with" line to a pull request, an issue or a comment. The author of a commit is the person who made the change, and the `Signed-off-by` line is the person who certifies the DCO for it. Keep `Co-authored-by` lines that name people.
 
 ## Development Commands
 
@@ -163,6 +166,7 @@ src/
 - **Server state:** React Query (TanStack Query)
 - **Client state:** Zustand (auth, realm context)
 - **Forms:** react-hook-form + Zod validation
+- **Frontend API calls:** Prefer the generated `createApiClient` / `window.tanstackApi` client and TanStack Query hooks or mutations over direct `axios` calls. Use `axios` only when a flow cannot be expressed through the generated client.
 
 ## Database & Migrations
 
@@ -319,6 +323,6 @@ GitHub Actions workflows in `.github/workflows/`:
 
 ## Useful Links
 
-- Documentation: https://ferriskey.rs/docs/welcome/introduction
+- Documentation: https://docs.ferriskey.rs/getting-started/introduction
 - Helm Chart: `oci://ghcr.io/ferriskey/charts/ferriskey`
 - Discussions: https://github.com/ferriskey/ferriskey/discussions

@@ -4,20 +4,37 @@ description = "Core business logic library for FerrisKey"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
+ferriskey-abyss = { path = "../libs/ferriskey-abyss", features = ["mock"] }
+ferriskey-organization = { path = "../libs/ferriskey-organization", features = ["mock"] }
+ferriskey-authz = { path = "../libs/ferriskey-authz" }
+ferriskey-authz-cedar = { path = "../libs/ferriskey-authz-cedar" }
+ferriskey-domain = { path = "../libs/ferriskey-domain", features = ["mock"] }
+ferriskey-security = { path = "../libs/ferriskey-security", features = ["mock"] }
+ferriskey-trident = { path = "../libs/ferriskey-trident" }
+ferriskey-aegis = { path = "../libs/ferriskey-aegis", features = ["mock"] }
+ferriskey-mail = { path = "../libs/ferriskey-mail", features = ["mock"] }
+ferriskey-compass = { path = "../libs/ferriskey-compass" }
+ferriskey-seawatch = { path = "../libs/ferriskey-seawatch", features = ["mock"] }
+ferriskey-consent = { path = "../libs/ferriskey-consent", features = ["mock"] }
+ferriskey-password-policy = { path = "../libs/ferriskey-password-policy", features = ["mock"] }
+ferriskey-webhook = { path = "../libs/ferriskey-webhook", features = ["mock"] }
+ferriskey-portal-theme = { path = "../libs/ferriskey-portal-theme", features = ["mock"] }
+ferriskey-portal-layouts = { path = "../libs/ferriskey-portal-layouts", features = ["mock"] }
+ferriskey-migrate = { path = "../libs/ferriskey-migrate" }
+ferriskey-saml = { path = "../libs/ferriskey-saml" }
 maskass = { path = "../libs/maskass" }
 anyhow = "1.0.98"
-argon2 = "0.5.3"
+argon2 = "0.6.0"
 base32 = "0.5.1"
-base64 = "0.22.1"
+base64 = "0.23.1"
 chrono = { version = "0.4.41", features = ["serde"] }
-enum-display = "0.2.1"
-hmac = "0.12.1"
-jsonwebtoken = "9.3.1"
-rand = "0.8.0"
-rsa = { version = "0.9.9", features = ["pem"] }
-sea-orm = { version = "1.1.14", features = [
+hmac = "0.13.0"
+jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
+rand = "0.10.3"
+sea-orm = { version = "1.1.19", features = [
     "sqlx-postgres",
     "macros",
     "with-uuid",
@@ -27,27 +44,34 @@ sqlx = { version = "0.8.6", features = [
     "postgres",
     "migrate",
 ] }
+log = "0.4"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.141"
-sha1 = "0.10.6"
+sha1 = "0.11.0"
+sha2 = "0.11.1"
+hex = "0.4.3"
 thiserror = "2.0.12"
 tracing = { version = "0.1.41", features = ["attributes"] } # Attribute is for the instrument macro
 urlencoding = "2.1.3"
+url = { workspace = true }
 uuid = { version = "1.16.0", features = ["serde", "v4", "v7"] }
-utoipa = { version = "5.4.0", features = ["chrono", "uuid"] }
-tokio = { version = "1.44.1", features = ["rt-multi-thread", "macros"] }
-reqwest = { version = "0.12.23", features = ["json"] }
-regex = "1.11.2"
+utoipa = { version = "6.0.0", features = ["chrono", "uuid"] }
+tokio = { version = "1.44.1", features = ["rt-multi-thread", "macros", "sync"] }
+reqwest = { version = "0.13.2", features = ["json", "form"] }
+mrml = "6"
+ammonia = "4.2.4"
 futures = "0.3.31"
-webauthn-rs = { version = "0.5.2", features = ["danger-credential-internals", "danger-allow-state-serialisation"] }
+moka = { version = "0.12.16", default-features = false, features = ["future"] }
+webauthn-rs = { version = "0.5.2", features = ["danger-credential-internals", "danger-allow-state-serialisation", "conditional-ui"] }
 ldap3 = "0.12.1"
+subtle = "2.6.1"
+bcrypt = "0.19.3"
 
 [dev-dependencies]
-mockall = "0.13.1"
+mockall = "0.15.0"
 serde_plain = "1.0.2"
 x509-parser = "0.18.0"
-hex = "0.4.3"
-p256 = { version = "0.13.2", features = ["ecdsa"] }
-signature = "2.2.0"
-sha2 = "0.10.9"
-webauthn-rs = { version = "0.5.2", features = ["danger-allow-state-serialisation", "danger-credential-internals"] }
+p256 = { version = "0.14.0", features = ["ecdsa"] }
+signature = "3.0.0"
+sha2 = "0.11.1"
+webauthn-rs = { version = "0.5.2", features = ["danger-allow-state-serialisation", "danger-credential-internals", "conditional-ui"] }

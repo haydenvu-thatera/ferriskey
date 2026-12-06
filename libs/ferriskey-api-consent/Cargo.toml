@@ -1,0 +1,16 @@
+[package]
+name = "ferriskey-api-consent"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ferriskey-api-core = { path = "../ferriskey-api-core" }
+ferriskey-core = { path = "../../core" }
+axum = "0.8.8"
+axum-cookie = { workspace = true }
+uuid = { version = "1.16.0", features = ["serde", "v4"] }
+serde = { version = "1.0.228", features = ["derive"] }
+utoipa = { version = "6.0.0", features = ["chrono", "uuid"] }
+validator = { version = "0.21.0", features = ["derive"] }

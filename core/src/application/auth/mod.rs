@@ -5,12 +5,18 @@ use crate::{
             entities::{
                 AuthInput, AuthOutput, AuthenticateInput, AuthenticateOutput,
                 AuthorizeRequestInput, AuthorizeRequestOutput, ExchangeTokenInput, JwtToken,
+                TokenIntrospectionResponse,
             },
-            ports::AuthService,
-            value_objects::{GetUserInfoInput, Identity, RegisterUserInput, UserInfoResponse},
+            ports::{AuthService, LoginActionGrant, SessionOrigin},
+            value_objects::{
+                EndSessionInput, EndSessionOutput, GenerateTokensForUserInput, GetUserInfoInput,
+                Identity, IntrospectTokenInput, RegisterUserInput, RegisterUserOutput,
+                RegisterUserUrlContext, RevokeTokenInput, UserInfoResponse,
+            },
         },
         common::entities::app_errors::CoreError,
-        jwt::entities::JwkKey,
+        jwt::entities::{JwkKey, JwtClaim},
+        user::entities::User,
     },
 };
 
@@ -26,11 +32,38 @@ impl AuthService for ApplicationService {
         self.auth_service.authenticate(input).await
     }
 
+    async fn authenticate_from(
+        &self,
+        input: AuthenticateInput,
+        origin: SessionOrigin,
+    ) -> Result<AuthenticateOutput, CoreError> {
+        self.auth_service.authenticate_from(input, origin).await
+    }
+
     async fn authorize_request(
         &self,
         input: AuthorizeRequestInput,
     ) -> Result<AuthorizeRequestOutput, CoreError> {
         self.auth_service.authorize_request(input).await
+    }
+
+    async fn authorize_login_action_request(
+        &self,
+        input: AuthorizeRequestInput,
+    ) -> Result<LoginActionGrant, CoreError> {
+        self.auth_service
+            .authorize_login_action_request(input)
+            .await
+    }
+
+    async fn issue_follow_up_login_action_token(
+        &self,
+        previous: JwtClaim,
+        second_factor_verified: bool,
+    ) -> Result<String, CoreError> {
+        self.auth_service
+            .issue_follow_up_login_action_token(previous, second_factor_verified)
+            .await
     }
 
     async fn exchange_token(&self, input: ExchangeTokenInput) -> Result<JwtToken, CoreError> {
@@ -43,10 +76,10 @@ impl AuthService for ApplicationService {
 
     async fn register_user(
         &self,
-        url: String,
+        url_context: RegisterUserUrlContext,
         input: RegisterUserInput,
-    ) -> Result<JwtToken, CoreError> {
-        self.auth_service.register_user(url, input).await
+    ) -> Result<RegisterUserOutput, CoreError> {
+        self.auth_service.register_user(url_context, input).await
     }
 
     async fn get_userinfo(
@@ -55,5 +88,46 @@ impl AuthService for ApplicationService {
         input: GetUserInfoInput,
     ) -> Result<UserInfoResponse, CoreError> {
         self.auth_service.get_userinfo(identity, input).await
+    }
+
+    async fn introspect_token(
+        &self,
+        input: IntrospectTokenInput,
+    ) -> Result<TokenIntrospectionResponse, CoreError> {
+        self.auth_service.introspect_token(input).await
+    }
+
+    async fn revoke_token(&self, input: RevokeTokenInput) -> Result<(), CoreError> {
+        self.auth_service.revoke_token(input).await
+    }
+
+    async fn end_session(&self, input: EndSessionInput) -> Result<EndSessionOutput, CoreError> {
+        self.auth_service.end_session(input).await
+    }
+
+    async fn generate_tokens_for_user(
+        &self,
+        input: GenerateTokensForUserInput,
+    ) -> Result<JwtToken, CoreError> {
+        self.auth_service.generate_tokens_for_user(input).await
+    }
+
+    async fn remember_reauthentication(
+        &self,
+        realm_name: String,
+        session_code: uuid::Uuid,
+        cookie: String,
+    ) -> Result<bool, CoreError> {
+        self.auth_service
+            .remember_reauthentication(realm_name, session_code, cookie)
+            .await
+    }
+
+    async fn resolve_sso_user(
+        &self,
+        realm_name: String,
+        cookie: String,
+    ) -> Result<User, CoreError> {
+        self.auth_service.resolve_sso_user(realm_name, cookie).await
     }
 }

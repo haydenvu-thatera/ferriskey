@@ -48,7 +48,6 @@ export interface JwkKey {
   kty: string
   use_: string
   alg: string
-  x5c: string
   n: string
   e: string
 }
@@ -58,7 +57,7 @@ export interface JwtToken {
   token_type: string
   refresh_token: string
   expires_in: number
-  id_token: string
+  id_token?: string
 }
 
 export interface Realm {
@@ -97,6 +96,7 @@ export enum RequiredAction {
   ConfigureOtp = 'configure_otp',
   VerifyEmail = 'verify_email',
   UpdatePassword = 'update_password',
+  ConfigurePasskey = 'configure_passkey',
 }
 
 export interface User {
@@ -104,9 +104,9 @@ export interface User {
   realm_id: string
   client_id: string
   username: string
-  firstname: string
-  lastname: string
-  email: string
+  firstname?: string
+  lastname?: string
+  email?: string
   email_verified: boolean
   enabled: boolean
   roles: Role[]
@@ -155,4 +155,16 @@ export enum Permissions {
   ViewRealm = 'view_realm',
   ViewUsers = 'view_users',
   ViewRoles = 'view_roles',
+  ManageWebhooks = 'manage_webhooks',
+  QueryWebhooks = 'query_webhooks',
+  ViewWebhooks = 'view_webhooks',
+  ManageClientScopes = 'manage_client_scopes',
+  QueryClientScopes = 'query_client_scopes',
+  ViewClientScopes = 'view_client_scopes',
+  ManageEmailTemplates = 'manage_email_templates',
+  ViewEmailTemplates = 'view_email_templates',
+  ManageOrganizations = 'manage_organizations',
+  ViewOrganizations = 'view_organizations',
+  EvaluateAuthorization = 'evaluate_authorization',
+  DeleteUsers = 'delete_users',
 }

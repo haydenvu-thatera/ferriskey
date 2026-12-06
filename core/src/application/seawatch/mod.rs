@@ -1,20 +1,37 @@
+use ferriskey_domain::common::pagination::{Page, PageRequest};
+
 use crate::{
     application::services::ApplicationService,
     domain::{
         authentication::value_objects::Identity,
         common::entities::app_errors::CoreError,
-        seawatch::{SecurityEvent, ports::SecurityEventService, value_objects::FetchEventsInput},
+        seawatch::{
+            SecurityEvent, VerifyResult,
+            ports::SecurityEventService,
+            value_objects::{SecurityEventFilter, SecurityEventSortField},
+        },
     },
 };
 
 impl SecurityEventService for ApplicationService {
-    async fn fetch_events(
+    async fn list_events(
         &self,
         identity: Identity,
-        input: FetchEventsInput,
-    ) -> Result<Vec<SecurityEvent>, CoreError> {
+        realm_name: String,
+        request: PageRequest<SecurityEventFilter, SecurityEventSortField>,
+    ) -> Result<Page<SecurityEvent>, CoreError> {
         self.security_event_service
-            .fetch_events(identity, input)
+            .list_events(identity, realm_name, request)
+            .await
+    }
+
+    async fn verify_realm_chain(
+        &self,
+        identity: Identity,
+        realm_name: String,
+    ) -> Result<VerifyResult, CoreError> {
+        self.security_event_service
+            .verify_realm_chain(identity, realm_name)
             .await
     }
 }

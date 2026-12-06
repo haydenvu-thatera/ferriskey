@@ -16,13 +16,16 @@ use std::sync::Arc;
 
 use axum_server::tls_rustls::RustlsConfig;
 use clap::Parser;
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+use opentelemetry_sdk::logs::SdkLoggerProvider;
 
 use crate::application::http::server::http_server::{router, state};
-use crate::args::{Args, LogArgs, ObservabilityArgs};
+use crate::application::http::server::openapi::ApiDoc;
+use crate::args::{Args, Command, LogArgs, ObservabilityArgs};
 use ferriskey_core::domain::common::entities::StartupConfig;
 use ferriskey_core::domain::common::ports::CoreService;
 use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_otlp::{MetricExporter, WithExportConfig};
+use opentelemetry_otlp::{LogExporter, MetricExporter, WithExportConfig};
 use opentelemetry_otlp::{Protocol, SpanExporter};
 use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
@@ -32,6 +35,7 @@ use tracing_opentelemetry::MetricsLayer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{EnvFilter, Layer, Registry, fmt};
+use utoipa::OpenApi;
 
 pub mod application;
 pub mod args;
@@ -67,6 +71,10 @@ fn init_tracing_and_logging(
                 anyhow::anyhow!("Metrics endpoint is required when observability is active")
             })?;
 
+        let resource = Resource::builder()
+            .with_service_name(service_name.to_string())
+            .build();
+
         // Create the OTLP exporter
         let span_exporter = SpanExporter::builder()
             .with_tonic()
@@ -85,6 +93,7 @@ fn init_tracing_and_logging(
             .build();
 
         let tracer = tracer_provider.tracer(service_name.to_string());
+        let trace_layer = tracing_opentelemetry::layer().with_tracer(tracer);
 
         // Prometheus natively supports accepting metrics via the OTLP protocol
         // Create the metric exporter
@@ -101,19 +110,39 @@ fn init_tracing_and_logging(
         // Metrics layer for tracing
         let metrics_layer = MetricsLayer::new(meter_provider);
 
-        // Trace layer for tracing
-        let trace_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+        let log_exporter = LogExporter::builder()
+            .with_tonic()
+            .with_endpoint(otlp_endpoint)
+            .build()?;
 
-        // Combine layers into a subscriber
-        let subscriber = Registry::default()
+        let logger_provider = SdkLoggerProvider::builder()
+            .with_resource(resource)
+            .with_batch_exporter(log_exporter)
+            .build();
+
+        let otel_log_layer = OpenTelemetryTracingBridge::new(&logger_provider);
+
+        Registry::default()
             .with(fmt_layer)
             .with(trace_layer)
             .with(metrics_layer)
-            .with(filter);
+            .with(otel_log_layer)
+            .with(filter)
+            .init();
 
-        subscriber.init();
+        // Trace layer for tracing
+
+        // Combine layers into a subscriber
+        // let subscriber = Registry::default()
+        //     .with(fmt_layer)
+        //     .with(trace_layer)
+        //     .with(metrics_layer)
+        //     .with(filter);
+
+        // subscriber.init();
+        std::mem::forget(logger_provider);
     } else {
-        let subscriber = Registry::default().with(fmt_layer);
+        let subscriber = Registry::default().with(fmt_layer).with(filter);
 
         subscriber.init();
     }
@@ -123,10 +152,21 @@ fn init_tracing_and_logging(
 
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
-    dotenv::dotenv().ok();
+    dotenvy::dotenv().ok();
 
     let args = Arc::new(Args::parse());
     init_tracing_and_logging(&args.log, "ferriskey_server", &args.observability)?;
+    if let Some(Command::GenApi { output }) = &args.command {
+        let spec = ApiDoc::openapi();
+        let json = serde_json::to_string_pretty(&spec)?;
+        match output {
+            Some(path) => std::fs::write(path, &json)?,
+            None => print!("{json}"),
+        }
+        return Ok(());
+    }
+
+    ferriskey_api_core::url::check_webapp_url_settings(&args).map_err(anyhow::Error::msg)?;
 
     let app_state = state(args.clone()).await?;
 
@@ -138,8 +178,21 @@ async fn main() -> Result<(), anyhow::Error> {
             admin_username: args.admin.username.clone(),
             default_client_id: "security-admin-console".to_string(),
             master_realm_name: "master".to_string(),
+            webapp_url: args.webapp_url.clone(),
         })
         .await?;
+
+    let report = app_state.service.run_data_migrations().await?;
+    if report.is_empty() {
+        info!("data migrations: already up to date");
+    } else {
+        for record in &report.applied {
+            info!(
+                "data migration applied: v{} — {}",
+                record.version, record.name
+            );
+        }
+    }
 
     let router = router(app_state)?;
 
@@ -168,12 +221,12 @@ async fn main() -> Result<(), anyhow::Error> {
         let tls_cfg = RustlsConfig::from_pem_file(tls.cert.clone(), tls.key.clone()).await?;
         info!("listening on {addr}");
         axum_server::bind_rustls(addr, tls_cfg)
-            .serve(router.into_make_service())
+            .serve(router.into_make_service_with_connect_info::<SocketAddr>())
             .await?;
     } else {
         info!("listening on {addr}");
         axum_server::bind(addr)
-            .serve(router.into_make_service())
+            .serve(router.into_make_service_with_connect_info::<SocketAddr>())
             .await?;
     }
     Ok(())

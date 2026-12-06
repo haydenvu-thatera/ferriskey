@@ -2,14 +2,19 @@ use crate::{
     ApplicationService,
     domain::{
         abyss::federation::{
-            entities::{FederationProvider, SyncMode},
+            entities::{
+                FederationProvider, FederationProviderFilter, FederationProviderSortField, SyncMode,
+            },
             ports::FederationService,
             value_objects::{
                 CreateProviderRequest, SyncResult, TestConnectionResult, UpdateProviderRequest,
             },
         },
         authentication::value_objects::Identity,
-        common::entities::app_errors::CoreError,
+        common::{
+            entities::app_errors::CoreError,
+            pagination::{Page, PageRequest},
+        },
     },
 };
 use uuid::Uuid;
@@ -64,26 +69,33 @@ impl FederationService for ApplicationService {
         &self,
         identity: Identity,
         realm_name: String,
-    ) -> Result<Vec<FederationProvider>, CoreError> {
+        request: PageRequest<FederationProviderFilter, FederationProviderSortField>,
+    ) -> Result<Page<FederationProvider>, CoreError> {
         self.federation_service
-            .list_federation_providers(identity, realm_name)
+            .list_federation_providers(identity, realm_name, request)
             .await
     }
 
     async fn test_federation_connection(
         &self,
+        identity: Identity,
+        realm_name: String,
         id: Uuid,
     ) -> Result<TestConnectionResult, CoreError> {
-        self.federation_service.test_federation_connection(id).await
+        self.federation_service
+            .test_federation_connection(identity, realm_name, id)
+            .await
     }
 
     async fn sync_federation_users(
         &self,
+        identity: Identity,
+        realm_name: String,
         id: Uuid,
         mode: SyncMode,
     ) -> Result<SyncResult, CoreError> {
         self.federation_service
-            .sync_federation_users(id, mode)
+            .sync_federation_users(identity, realm_name, id, mode)
             .await
     }
 }

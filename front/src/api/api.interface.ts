@@ -1,4 +1,4 @@
-import {
+import type {
   Client,
   CredentialOverview,
   GrantType,
@@ -19,8 +19,10 @@ export interface AuthResponse {
 
 export interface AuthenticateQueryParams {
   client_id: string
+  session_code: string
 }
 
+/** @deprecated Use `Schemas.AuthenticateRequest` from `@/api/api.client.ts`. */
 export interface AuthenticateRequest {
   username?: string
   password?: string
@@ -33,11 +35,12 @@ export enum AuthenticationStatus {
   Failed = 'Failed',
 }
 
+/** @deprecated Use `Schemas.AuthenticateResponse` from `@/api/api.client.ts`. */
 export interface AuthenticateResponse {
   status: AuthenticationStatus
   url?: string
   required_actions?: RequiredAction[]
-  token?: string
+  email?: string
   message?: string
 }
 
@@ -50,7 +53,8 @@ export interface ChallengeOtpRequest {
 }
 
 export interface ChallengeOtpResponse {
-  url: string
+  url?: string
+  required_actions?: string[]
 }
 
 export interface ClientsResponse {
@@ -130,6 +134,7 @@ export interface SetupOtpResponse {
   issuer: string
 }
 
+/** @deprecated Use `Schemas.TokenRequestValidator` from `@/api/api.client.ts`. */
 export interface TokenRequestValidator {
   grant_type?: GrantType
   client_id?: string

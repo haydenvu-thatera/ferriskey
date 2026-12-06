@@ -10,7 +10,7 @@ impl From<Model> for Role {
         let permissions = Permissions::from_bitfield(model.permissions as u64);
         let permissions = permissions
             .iter()
-            .map(|p| p.name().to_string())
+            .map(|p| p.name())
             .collect::<Vec<String>>();
 
         Role {
@@ -21,6 +21,7 @@ impl From<Model> for Role {
             realm_id: model.realm_id.into(),
             client_id: model.client_id,
             client: None,
+            require_mfa: model.require_mfa,
             created_at: Utc.from_utc_datetime(&model.created_at),
             updated_at: Utc.from_utc_datetime(&model.updated_at),
         }

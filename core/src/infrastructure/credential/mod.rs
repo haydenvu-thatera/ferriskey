@@ -1,6 +1,6 @@
 use crate::domain::credential::entities::{Credential, CredentialError};
 use crate::domain::credential::ports::CredentialRepository;
-use crate::domain::crypto::entities::HashResult;
+use crate::domain::crypto::HashResult;
 use crate::infrastructure::repositories::credential_repository::PostgresCredentialRepository;
 use serde_json::Value;
 use uuid::Uuid;
@@ -34,9 +34,29 @@ impl CredentialRepository for CredentialRepoAny {
         }
     }
 
+    async fn has_password_credential(&self, user_id: Uuid) -> Result<bool, CredentialError> {
+        match self {
+            CredentialRepoAny::Postgres(repo) => repo.has_password_credential(user_id).await,
+        }
+    }
+
     async fn delete_password_credential(&self, user_id: Uuid) -> Result<(), CredentialError> {
         match self {
             CredentialRepoAny::Postgres(repo) => repo.delete_password_credential(user_id).await,
+        }
+    }
+
+    async fn set_password_credential(
+        &self,
+        user_id: Uuid,
+        hash_result: HashResult,
+        temporary: bool,
+    ) -> Result<(), CredentialError> {
+        match self {
+            CredentialRepoAny::Postgres(repo) => {
+                repo.set_password_credential(user_id, hash_result, temporary)
+                    .await
+            }
         }
     }
 

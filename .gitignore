@@ -6,3 +6,6 @@
 *.key*
 .DS_Store
 **/.DS_Store
+
+openapi.json
+/tools/pnpm/node_modules

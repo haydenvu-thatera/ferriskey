@@ -1,20 +1,65 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import {
-  AuthenticateRequest,
-  AuthenticateResponse,
-  AuthResponse,
-  TokenRequestValidator,
-} from './api.interface'
+import { toast } from 'sonner'
+import type { PostEndpoints, Schemas } from './api.client'
+import { apiErrorReason, errorMessageFromBody, type ApiRequestError } from '@/lib/api-error'
+import { translate } from '@/lib/i18n'
 
-import { JwtToken } from './core.interface'
+export const SESSION_EXPIRED_REASON = 'session_expired'
+
+const TOKEN_PATH: keyof PostEndpoints = '/realms/{realm_name}/protocol/openid-connect/token'
+const LOGOUT_PATH: keyof PostEndpoints = '/realms/{realm_name}/protocol/openid-connect/logout'
+const REVOKE_TOKEN_PATH: keyof PostEndpoints = '/realms/{realm_name}/protocol/openid-connect/revoke'
+const VERIFY_EMAIL_PATH: keyof PostEndpoints = '/realms/{realm_name}/login-actions/verify-email'
+const RESEND_VERIFICATION_EMAIL_PATH = '/realms/{realm_name}/login-actions/resend-verification-email'
+
+type PostParameters<Path extends keyof PostEndpoints> = PostEndpoints[Path] extends {
+  parameters: infer Parameters
+}
+  ? Parameters
+  : never
+
+type PostResponse<Path extends keyof PostEndpoints> = PostEndpoints[Path] extends {
+  response: infer Response
+}
+  ? Response
+  : never
+
+const postUrlEncoded = async <Path extends keyof PostEndpoints>(
+  path: Path,
+  params: Omit<PostParameters<Path>, 'body'> & { body: Record<string, unknown> }
+): Promise<PostResponse<Path>> => {
+  const formData = new URLSearchParams()
+
+  Object.entries(params.body).forEach(([key, value]) => {
+    if (value !== undefined && value !== null) {
+      formData.append(key, String(value))
+    }
+  })
+
+  return window.tanstackApi.client.post(path, {
+    ...params,
+    body: formData,
+    header: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    // typed-openapi models request bodies as JSON here, but these endpoints require
+    // URLSearchParams (application/x-www-form-urlencoded) at runtime.
+    // Keep this localized cast unless client body typings are updated for form-url.
+  } as never) as Promise<PostResponse<Path>>
+}
+
+type AuthQueryParams = {
+  response_type?: string
+  client_id?: string
+  redirect_uri?: string
+  scope?: string
+  state?: string
+}
 
 export interface AuthenticatePayload {
-  data: AuthenticateRequest
+  data: Schemas.AuthenticateRequest
   realm: string
   clientId: string
-  sessionCode: string
-  useToken?: boolean
-  token?: string
 }
 
 export interface AuthQuery {
@@ -22,82 +67,107 @@ export interface AuthQuery {
   realm: string
 }
 
-export const useAuthQuery = (params: AuthQuery) => {
-  return useQuery({
-    queryKey: ['auth'],
-    queryFn: async (): Promise<AuthResponse> => {
-      const response = await window.axios.get<AuthResponse>(
-        `/realms/${params.realm}/protocol/openid-connect/auth?${params.query}`
-      )
+const parseAuthQuery = (query: string): AuthQueryParams => {
+  const params = new URLSearchParams(query)
 
-      return response.data
-    },
-  })
+  return {
+    response_type: params.get('response_type') ?? undefined,
+    client_id: params.get('client_id') ?? undefined,
+    redirect_uri: params.get('redirect_uri') ?? undefined,
+    scope: params.get('scope') ?? undefined,
+    state: params.get('state') ?? undefined,
+  }
+}
+
+export const useAuthQuery = (params: AuthQuery) => {
+  const query = parseAuthQuery(params.query)
+
+  return useQuery(
+    window.tanstackApi.get('/realms/{realm_name}/protocol/openid-connect/auth', {
+      path: { realm_name: params.realm },
+      query,
+    }).queryOptions
+  )
 }
 
 export const useAuthenticateMutation = () => {
   return useMutation({
-    mutationFn: async (params: AuthenticatePayload): Promise<AuthenticateResponse> => {
-      const headers: Record<string, string> = {}
-
-      if (params.token !== undefined) {
-        headers.Authorization = `Bearer ${params.token}`
+    mutationFn: async (params: AuthenticatePayload): Promise<Schemas.AuthenticateResponse> => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
       }
 
-      const response = await window.axios.post<AuthenticateResponse>(
-        `/realms/${params.realm}/login-actions/authenticate?client_id=${params.clientId}&session_code=${params.sessionCode}`,
-        params.data,
-        {
-          headers,
-        }
-      )
+      const url = new URL(`${window.apiUrl}/realms/${params.realm}/login-actions/authenticate`)
+      url.searchParams.set('client_id', params.clientId)
 
-      return response.data
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify(params.data),
+      })
+
+      if (!response.ok) {
+        let errorBody: Record<string, unknown> | undefined
+        try {
+          errorBody = await response.json()
+        } catch {
+          errorBody = undefined
+        }
+
+        const error: ApiRequestError = new Error(
+          errorMessageFromBody(errorBody) ?? `HTTP ${response.status}: ${response.statusText}`
+        )
+        error.status = response.status
+        error.data = errorBody
+
+        if (apiErrorReason(error) === SESSION_EXPIRED_REASON) {
+          toast.error(translate('common:session.login_expired'), {
+            action: {
+              label: translate('common:action.reload'),
+              onClick: () => {
+                window.location.reload()
+              },
+            },
+          })
+        }
+
+        throw error
+      }
+
+      return (await response.json()) as Schemas.AuthenticateResponse
     },
   })
 }
 
 export interface TokenPayload {
-  data: TokenRequestValidator
+  data: Schemas.TokenRequestValidator
   realm: string
 }
 
 export const useTokenMutation = () => {
   return useMutation({
-    mutationFn: async (params: TokenPayload): Promise<JwtToken> => {
-      const formData = new URLSearchParams()
-
-      formData.append('grant_type', params.data.grant_type!)
-      formData.append('client_id', params.data.client_id!)
-
-      if (params.data.client_secret) {
-        formData.append('client_secret', params.data.client_secret)
-      }
-      if (params.data.code) {
-        formData.append('code', params.data.code)
-      }
-      if (params.data.username) {
-        formData.append('username', params.data.username)
-      }
-      if (params.data.password) {
-        formData.append('password', params.data.password)
-      }
-      if (params.data.refresh_token) {
-        formData.append('refresh_token', params.data.refresh_token)
+    //...window.tanstackApi.mutation('post', TOKEN_PATH).mutationOptions,
+    mutationFn: async (params: TokenPayload): Promise<Schemas.JwtToken> => {
+      if (!params.data.grant_type || !params.data.client_id) {
+        throw new Error('grant_type and client_id are required')
       }
 
-      const response = await window.axios.post<JwtToken>(
-        `/realms/${params.realm}/protocol/openid-connect/token`,
-        formData,
-        {
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          withCredentials: true,
-        }
-      )
-
-      return response.data
+      return (await postUrlEncoded(TOKEN_PATH, {
+        path: { realm_name: params.realm },
+        body: {
+          grant_type: params.data.grant_type,
+          client_id: params.data.client_id,
+          client_secret: params.data.client_secret,
+          code: params.data.code,
+          username: params.data.username,
+          password: params.data.password,
+          refresh_token: params.data.refresh_token,
+          scope: params.data.scope,
+          code_verifier: params.data.code_verifier,
+          redirect_uri: params.data.redirect_uri,
+        },
+      })) as Schemas.JwtToken
     },
   })
 }
@@ -106,8 +176,106 @@ export const useRegistrationMutation = () => {
   return useMutation({
     ...window.tanstackApi.mutation(
       'post',
-      '/realms/{realm_name}/protocol/openid-connect/registrations',
-      async (res) => res.json()
+      '/realms/{realm_name}/protocol/openid-connect/registrations'
     ).mutationOptions,
+  })
+}
+
+export const useVerifyEmailMutation = () => {
+  return useMutation({
+    ...window.tanstackApi.mutation('post', VERIFY_EMAIL_PATH).mutationOptions,
+  })
+}
+
+export interface RevokeTokenPayload {
+  realm: string
+  data: {
+    token: string
+    client_id: string
+    token_type_hint?: string
+  }
+}
+
+export const useRevokeTokenMutation = () => {
+  return useMutation({
+    //...window.tanstackApi.mutation('post', REVOKE_TOKEN_PATH).mutationOptions,
+    mutationFn: async (params: RevokeTokenPayload): Promise<void> => {
+      await postUrlEncoded(REVOKE_TOKEN_PATH, {
+        path: { realm_name: params.realm },
+        body: {
+          token: params.data.token,
+          client_id: params.data.client_id,
+          token_type_hint: params.data.token_type_hint,
+        },
+      })
+    },
+  })
+}
+
+export interface LogoutPayload {
+  realm: string
+  data?: {
+    id_token_hint?: string
+    post_logout_redirect_uri?: string
+    state?: string
+    client_id?: string
+  }
+}
+
+export const useLogoutMutation = () => {
+  return useMutation({
+    mutationFn: async (params: LogoutPayload): Promise<void> => {
+      await postUrlEncoded(LOGOUT_PATH, {
+        path: { realm_name: params.realm },
+        body: {
+          id_token_hint: params.data?.id_token_hint,
+          post_logout_redirect_uri: params.data?.post_logout_redirect_uri,
+          state: params.data?.state,
+          client_id: params.data?.client_id,
+        },
+      })
+    },
+  })
+}
+
+export interface ResendVerificationEmailPayload {
+  realm: string
+}
+
+export interface ResendVerificationEmailResponse {
+  message: string
+}
+
+export const useResendVerificationEmailMutation = () => {
+  return useMutation({
+    mutationFn: async (params: ResendVerificationEmailPayload): Promise<ResendVerificationEmailResponse> => {
+      const url = `${window.apiUrl}${RESEND_VERIFICATION_EMAIL_PATH.replace('{realm_name}', params.realm)}`
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        credentials: 'include',
+      })
+
+      if (!response.ok) {
+        let errorBody: Record<string, unknown> | undefined
+        try {
+          errorBody = await response.json()
+        } catch {
+          errorBody = undefined
+        }
+
+        const error: ApiRequestError = new Error(
+          errorMessageFromBody(errorBody) ?? `HTTP ${response.status}: ${response.statusText}`
+        )
+        error.status = response.status
+        error.data = errorBody
+        throw error
+      }
+
+      return (await response.json()) as ResendVerificationEmailResponse
+    },
   })
 }

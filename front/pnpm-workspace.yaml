@@ -1,0 +1,13 @@
+packages:
+  - '.'
+
+# pnpm 10+ blocks dependency build scripts unless approved. No-op on pnpm 9,
+# which runs them by default.
+allowBuilds:
+  '@parcel/watcher': true
+  '@swc/core': true
+  esbuild: true
+
+overrides:
+  'tinypool@<2.1.2': ^2.1.2
+  'minimatch@>=10 <11.0.1': ^11.0.1

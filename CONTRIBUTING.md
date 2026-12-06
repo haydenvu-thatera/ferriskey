@@ -8,10 +8,11 @@ FerrisKey is an open-source Identity and Access Management (IAM) system written 
 
 ## 🧭 Where to Start
 
-- 📖 Read the [FerrisKey Docs](https://ferriskey.rs/docs/welcome/introduction)
+- 📖 Read the [FerrisKey Docs](https://docs.ferriskey.rs/getting-started/introduction)
 - 🐞 Look at the [open issues](https://github.com/ferriskey/ferriskey/issues)
 - 💬 Join discussions on [Discord](https://discord.gg/WVV5rq8ANb)
 - 📝 Check our [GOVERNANCE.md](./GOVERNANCE.md)
+- 🫱 Follow our [Code of Conduct](./CODE_OF_CONDUCT.md)
 
 ---
 
@@ -36,7 +37,8 @@ pnpm install
 3. Create a branch (`feat/...`, `fix/...`, `docs/...`)
 4. Implement your changes
 5. Run tests with `cargo test`
-6. Open a PR and fill in the description
+6. Commit with `git commit -s` (see [Developer Certificate of Origin](#dco))
+7. Open a PR and fill in the description
 
 Make sure to follow Rust best practices, and try to include unit tests when relevant.
 
@@ -56,6 +58,97 @@ To look for the features in the code, please refer to the `lib/features.ts` file
 
 ---
 
+## 🔀 Pull Request Guidelines
+
+### Philosophy
+FerrisKey is built with a clean architecture mindset.
+
+Each layer has a clear responsibility:
+- `core` -> domain & business logic
+- `api` -> transport & HTTP concerns
+- `front` -> user interface
+
+We expect pull requests to respect this separation.
+
+### 🧩 1. One Responsibility per Pull Request
+A Pull Request must:
+- Address one concern
+- Modify one architectural layer whenever possible
+- Be small enough to review in < 20 minutes
+
+✅ Good Examples
+- Add PKCE validation in `core`
+- Add `/introspect` route in `api`
+- Add TOTP setup UI in `front`
+- Fix SQL constraint in `core` repository
+
+❌ Bad Examples
+- Add PKCE support + modify DB schema + update frontend + refactor token logic
+- "Refactor OAuth + improve performance + fix tests"
+
+If your change touches multiples layers:
+➡️ Split it into multiple PRs
+
+
+### 🏗 2. Split by Layer
+
+Prefer:
+```code
+PR 1 → Core: Add domain support
+PR 2 → API: Expose route using new domain feature
+PR 3 → Frontend: UI integration
+```
+
+
+Instead of:
+```code
+❌ One massive PR touching core + api + frontend
+```
+
+### 📦 3. Size Matters
+
+A PR will likely be refused if:
+- It changes too many files
+- It mixes refactor + feature
+- It introduces unrelated formatting changes
+- It includes multiple features
+
+Rule of thumb:
+> If your PR title needs “and”, it should probably be split.
+
+
+### 🧠 4. Reviewability First
+
+Before opening a PR, ask yourself:
+- Can someone understand this in 10–20 minutes?
+- Does it introduce hidden side effects?
+- Is it scoped clearly?
+
+If not → split.
+
+
+### 🚫 5. PRs That Will Be Rejected
+
+We reserve the right to reject PRs that:
+- Break architectural boundaries
+- Mix domain and transport logic
+- Introduce large unscoped refactors
+- Bundle multiple responsibilities
+
+Even if the code works.
+
+
+### 🪵 6. Commit Hygiene
+
+We encourage:
+- Small commits
+- Clear commit messages
+- Conventional commit style (recommended)
+
+AI tools are welcome and are not credited: no `Co-authored-by` line for a tool, no "generated with" line in a pull request or an issue. See the [AI policy](./AI_POLICY.md).
+
+---
+
 ## 📝 Feature Proposals
 
 For large changes, open an issue first and discuss the proposal with the maintainers. We may ask you to write an RFC if it's an architectural change.
@@ -69,6 +162,33 @@ For large changes, open an issue first and discuss the proposal with the maintai
 - Use meaningful commit messages (see [Conventional Commits](https://www.conventionalcommits.org/))
 
 ---
+
+<a id="dco"></a>
+
+## ✍️ Developer Certificate of Origin
+
+FerrisKey uses the [Developer Certificate of Origin](./DCO) (DCO) instead of a contributor license agreement. By signing off a commit, you certify that you wrote the change or have the right to submit it under the Apache 2.0 License.
+
+Every commit in a pull request must carry a `Signed-off-by` line with your real name and email address:
+
+```
+Signed-off-by: Jane Doe <jane.doe@example.com>
+```
+
+Git adds it for you:
+
+```bash
+git commit -s -m "feat(auth): implement oidc discovery"
+```
+
+If a pull request fails the DCO check, add the sign-off to the commits that miss it and force-push the branch. The sign-off uses your `user.name` and `user.email` from the Git configuration, so they must match the commit author:
+
+```bash
+git rebase --signoff origin/main
+git push --force-with-lease
+```
+
+The name and email must match the commit author. Pseudonyms and noreply addresses are not accepted; see the [CNCF DCO guidelines](https://github.com/cncf/foundation/blob/main/policies-guidance/dco-guidelines.md).
 
 ## 🧾 License
 

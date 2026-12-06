@@ -38,10 +38,11 @@ spec:
       {{- include "ferriskey.webapp.podLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- with $podAnnotations }}
       annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/webapp/configmap.yaml") . | sha256sum }}
+        {{- with $podAnnotations }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
       labels:
         {{- include "ferriskey.webapp.podLabels" . | nindent 8 }}
     spec:
@@ -50,7 +51,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
-        - name: api
+        - name: webapp
           {{- with .Values.webapp.args }}
           args:
             {{- toYaml . | nindent 12 }}
@@ -61,7 +62,7 @@ spec:
           {{- end }}
           env:
             - name: API_URL
-              value: {{ .Values.webapp.apiUrl | default (printf "%s://%s%s" .Values.webapp.api.protocol .Values.ingress.host .Values.api.server.rootPath) }}
+              value: {{ (.Values.webapp.api.url | default (and .Values.publicHost (printf "%s://%s%s" .Values.webapp.api.protocol .Values.publicHost .Values.api.server.rootPath)) | default "") | quote }}
             {{- with $env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -97,21 +98,15 @@ spec:
           {{- end }}
           volumeMounts:
             - name: empty-dir
-              mountPath: /run
-              readOnly: false
-              subPath: run
-            - name: empty-dir
               mountPath: /tmp
               readOnly: false
               subPath: tmp
-            - name: empty-dir
-              mountPath: /usr/share/nginx/html
-              readOnly: false
-              subPath: usr/share/nginx/html
-            - name: empty-dir
-              mountPath: /var/cache/nginx
-              readOnly: false
-              subPath: var/cache/nginx
+            - name: webapp-config
+              mountPath: /usr/share/nginx/html/runtime.json
+              subPath: runtime.json
+              readOnly: true
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
             {{- with $volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -146,10 +141,31 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with $initContainers }}
       initContainers:
+        # The image rewrites /etc/nginx/conf.d/default.conf at startup (the CSP
+        # takes the API origin) and the root filesystem is read-only, so the
+        # directory is seeded from the image into a writable volume first.
+        - name: seed-nginx
+          image: {{ .Values.webapp.image.repository }}:{{ .Values.webapp.image.tag | default .Values.common.image.tag | default .Chart.AppVersion }}
+          imagePullPolicy: {{ .Values.webapp.image.pullPolicy | default .Values.common.image.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - cp -R /etc/nginx/conf.d/. /conf.d/
+          {{- with .Values.webapp.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.webapp.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /conf.d
+        {{- with $initContainers }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
       {{- if .Values.webapp.nodeName }}
       nodeName: {{ .Values.webapp.nodeName }}
       {{- end }}
@@ -198,6 +214,15 @@ spec:
         - name: empty-dir
           emptyDir:
             sizeLimit: {{ .Values.webapp.emptyDirSize | default .Values.common.emptyDirSize }}
+        - name: nginx-conf
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: webapp-config
+          configMap:
+            name: {{ include "ferriskey.webapp.configJsonName" . }}
+            items:
+              - key: runtime.json
+                path: runtime.json
         {{- with $volumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

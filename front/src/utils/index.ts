@@ -1,15 +1,6 @@
-import { Permissions, RequiredAction } from '@/api/core.interface.ts'
-import { Schemas } from '@/api/api.client.ts'
-import User = Schemas.User
-import { BadgeColorScheme } from '@/components/ui/badge-color.enum'
-
-export function getBadgeColorFromPermissionVariant(permission: Permissions): BadgeColorScheme {
-  if (permission.toString().startsWith('manage')) return BadgeColorScheme.RED
-  if (permission.toString().startsWith('create')) return BadgeColorScheme.GREEN
-  if (permission.toString().startsWith('view')) return BadgeColorScheme.BLUE
-  if (permission.toString().startsWith('query')) return BadgeColorScheme.YELLOW
-  return BadgeColorScheme.GRAY
-}
+import type { Schemas } from '@/api/api.client.ts'
+import type { RequiredAction } from '@/api/core.interface.ts'
+type User = Schemas.User
 
 export function formatSnakeCaseToTitleCase(snakeCase: string): string {
   return snakeCase

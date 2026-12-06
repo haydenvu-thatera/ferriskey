@@ -1,17 +1,24 @@
 use std::sync::Arc;
 
+use tracing::warn;
+use uuid::Uuid;
+
 use crate::domain::{
     authentication::value_objects::Identity,
     client::ports::ClientRepository,
     common::{
         entities::app_errors::CoreError,
+        pagination::{Page, PageRequest},
         policies::{FerriskeyPolicy, ensure_policy},
     },
-    realm::ports::RealmRepository,
+    realm::{
+        entities::{RealmScope, Scoped},
+        ports::RealmRepository,
+    },
     role::{
-        entities::{GetUserRolesInput, Role, UpdateRoleInput},
+        entities::{CreateRoleInput, Role, RoleFilter, RoleSortField, UpdateRoleInput},
         ports::{RolePolicy, RoleRepository, RoleService},
-        value_objects::{UpdateRolePermissionsRequest, UpdateRoleRequest},
+        value_objects::{CreateRoleRequest, UpdateRolePermissionsRequest, UpdateRoleRequest},
     },
     seawatch::{EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType},
     user::ports::{UserRepository, UserRoleRepository},
@@ -36,8 +43,6 @@ where
     pub(crate) role_repository: Arc<RO>,
     pub(crate) security_event_repository: Arc<SE>,
     pub(crate) webhook_repository: Arc<W>,
-    pub(crate) user_role_repository: Arc<UR>,
-
     pub(crate) policy: Arc<FerriskeyPolicy<U, C, UR>>,
 }
 
@@ -56,7 +61,6 @@ where
         role_repository: Arc<RO>,
         security_event_repository: Arc<SE>,
         webhook_repository: Arc<W>,
-        user_role_repository: Arc<UR>,
         policy: Arc<FerriskeyPolicy<U, C, UR>>,
     ) -> Self {
         Self {
@@ -64,9 +68,23 @@ where
             role_repository,
             security_event_repository,
             webhook_repository,
-            user_role_repository,
             policy,
         }
+    }
+
+    async fn load_role_in_realm(
+        &self,
+        role_id: Uuid,
+        scope: &RealmScope,
+    ) -> Result<Scoped<Role>, CoreError> {
+        self.role_repository
+            .get_by_id(role_id)
+            .await?
+            .ok_or_else(|| {
+                warn!(role_id = %role_id, "Role not found");
+                CoreError::NotFound
+            })?
+            .in_realm(scope)
     }
 }
 
@@ -80,27 +98,82 @@ where
     SE: SecurityEventRepository,
     W: WebhookRepository,
 {
+    async fn create_role(
+        &self,
+        identity: Identity,
+        input: CreateRoleInput,
+    ) -> Result<Role, CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+        let realm = scope.realm().clone();
+
+        let realm_id = realm.id;
+        ensure_policy(
+            self.policy.can_create_role(&identity, &realm).await,
+            "insufficient permissions",
+        )?;
+
+        if !self
+            .policy
+            .can_grant_permissions(&identity, &realm, &input.permissions)
+            .await?
+        {
+            return Err(CoreError::Forbidden(
+                "cannot grant a permission you do not hold".to_string(),
+            ));
+        }
+
+        let role = self
+            .role_repository
+            .create(CreateRoleRequest {
+                client_id: None,
+                description: input.description,
+                name: input.name,
+                permissions: input.permissions,
+                realm_id,
+            })
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+
+        self.security_event_repository
+            .store_event(SecurityEvent::new(
+                realm_id,
+                SecurityEventType::RoleCreated,
+                EventStatus::Success,
+                identity.id(),
+            ))
+            .await?;
+
+        self.webhook_repository
+            .notify(
+                realm_id,
+                WebhookPayload::new(
+                    WebhookTrigger::RoleCreated,
+                    realm_id.into(),
+                    Some(role.clone()),
+                ),
+            )
+            .await?;
+
+        Ok(role)
+    }
+
     async fn delete_role(
         &self,
         identity: Identity,
         realm_name: String,
         role_id: uuid::Uuid,
     ) -> Result<(), CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(realm_name)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?
-            .ok_or(CoreError::InternalServerError)?;
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
+        let realm = scope.realm().clone();
 
         let realm_id = realm.id;
         ensure_policy(
-            self.policy.can_delete_role(identity.clone(), realm).await,
+            self.policy.can_delete_role(&identity, &realm).await,
             "insufficient permissions",
         )?;
 
-        let role = self.role_repository.get_by_id(role_id).await?;
-        self.role_repository.delete_by_id(role_id).await?;
+        let role = self.load_role_in_realm(role_id, &scope).await?;
+        self.role_repository.delete_by_id(&role).await?;
 
         self.security_event_repository
             .store_event(SecurityEvent::new(
@@ -114,7 +187,11 @@ where
         self.webhook_repository
             .notify(
                 realm_id,
-                WebhookPayload::new(WebhookTrigger::RoleDeleted, realm_id.into(), Some(role)),
+                WebhookPayload::new(
+                    WebhookTrigger::RoleDeleted,
+                    realm_id.into(),
+                    Some(role.into_inner()),
+                ),
             )
             .await?;
 
@@ -127,70 +204,33 @@ where
         realm_name: String,
         role_id: uuid::Uuid,
     ) -> Result<Role, CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(realm_name)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?
-            .ok_or(CoreError::InternalServerError)?;
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
+        let realm = scope.realm().clone();
 
         ensure_policy(
-            self.policy.can_view_role(identity, realm).await,
+            self.policy.can_view_role(&identity, &realm).await,
             "insufficient permissions",
         )?;
 
-        self.role_repository
-            .get_by_id(role_id)
+        self.load_role_in_realm(role_id, &scope)
             .await
-            .map_err(|_| CoreError::NotFound)?
-            .ok_or(CoreError::NotFound)
+            .map(Scoped::into_inner)
     }
 
-    async fn get_roles(
+    async fn list_roles(
         &self,
         identity: Identity,
         realm_name: String,
-    ) -> Result<Vec<Role>, CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(realm_name)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?
-            .ok_or(CoreError::InternalServerError)?;
+        request: PageRequest<RoleFilter, RoleSortField>,
+    ) -> Result<Page<Role>, CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
 
-        let realm_id = realm.id;
         ensure_policy(
-            self.policy.can_view_role(identity, realm).await,
+            self.policy.can_view_role(&identity, scope.realm()).await,
             "insufficient permissions",
         )?;
 
-        self.role_repository
-            .find_by_realm_id(realm_id)
-            .await
-            .map_err(|_| CoreError::NotFound)
-    }
-
-    async fn get_user_roles(
-        &self,
-        identity: Identity,
-        input: GetUserRolesInput,
-    ) -> Result<Vec<Role>, CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(input.realm_name)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?
-            .ok_or(CoreError::InternalServerError)?;
-
-        ensure_policy(
-            self.policy.can_view_role(identity, realm).await,
-            "insufficient permissions",
-        )?;
-
-        self.user_role_repository
-            .get_user_roles(input.user_id)
-            .await
-            .map_err(|_| CoreError::InternalServerError)
+        self.role_repository.list(&scope, &request).await
     }
 
     async fn update_role(
@@ -198,30 +238,38 @@ where
         identity: Identity,
         input: UpdateRoleInput,
     ) -> Result<Role, CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(input.realm_name)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?
-            .ok_or(CoreError::InternalServerError)?;
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+        let realm = scope.realm().clone();
 
         let realm_id = realm.id;
         ensure_policy(
-            self.policy.can_update_role(identity, realm).await,
+            self.policy.can_update_role(&identity, &realm).await,
             "insufficient permissions",
         )?;
+
+        let scoped = self.load_role_in_realm(input.role_id, &scope).await?;
 
         let role = self
             .role_repository
             .update_by_id(
-                input.role_id,
+                &scoped,
                 UpdateRoleRequest {
                     description: input.description,
                     name: input.name,
+                    require_mfa: input.require_mfa,
                 },
             )
             .await
             .map_err(|_| CoreError::InternalServerError)?;
+
+        self.security_event_repository
+            .store_event(SecurityEvent::new(
+                realm_id,
+                SecurityEventType::RoleUpdated,
+                EventStatus::Success,
+                identity.id(),
+            ))
+            .await?;
 
         self.webhook_repository
             .notify(
@@ -244,25 +292,42 @@ where
         role_id: uuid::Uuid,
         permissions: Vec<String>,
     ) -> Result<Role, CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(realm_name)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?
-            .ok_or(CoreError::InternalServerError)?;
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
+        let realm = scope.realm().clone();
 
         let realm_id = realm.id;
 
         ensure_policy(
-            self.policy.can_update_role(identity, realm).await,
+            self.policy.can_update_role(&identity, &realm).await,
             "insufficient permissions",
         )?;
 
+        if !self
+            .policy
+            .can_grant_permissions(&identity, &realm, &permissions)
+            .await?
+        {
+            return Err(CoreError::Forbidden(
+                "cannot grant a permission you do not hold".to_string(),
+            ));
+        }
+
+        let scoped = self.load_role_in_realm(role_id, &scope).await?;
+
         let role = self
             .role_repository
-            .update_permissions_by_id(role_id, UpdateRolePermissionsRequest { permissions })
+            .update_permissions_by_id(&scoped, UpdateRolePermissionsRequest { permissions })
             .await
             .map_err(|_| CoreError::InternalServerError)?;
+
+        self.security_event_repository
+            .store_event(SecurityEvent::new(
+                realm_id,
+                SecurityEventType::RolePermissionUpdated,
+                EventStatus::Success,
+                identity.id(),
+            ))
+            .await?;
 
         self.webhook_repository
             .notify(
@@ -289,24 +354,30 @@ mod tests {
         client::{entities::Client, ports::MockClientRepository},
         common::{
             entities::app_errors::CoreError,
+            pagination::{Page, PageRequest},
             policies::FerriskeyPolicy,
             services::tests::{
-                assert_success, create_test_realm, create_test_realm_with_name, create_test_role,
-                create_test_role_with_params, create_test_user, create_test_user_with_realm,
+                assert_core_erro, assert_success, create_test_realm, create_test_realm_with_name,
+                create_test_role, create_test_role_with_params, create_test_user,
+                create_test_user_with_realm,
             },
         },
         realm::{
-            entities::{Realm, RealmId},
+            entities::{Realm, RealmId, Scoped, Unscoped},
             ports::MockRealmRepository,
         },
         role::{
-            entities::{Role, permission::Permissions},
+            entities::{
+                CreateRoleInput, Role, RoleFilter, RoleSortField, UpdateRoleInput,
+                permission::Permissions,
+            },
             ports::{MockRoleRepository, RoleService},
             services::RoleServiceImpl,
+            value_objects::CreateRoleRequest,
         },
         seawatch::ports::MockSecurityEventRepository,
         user::ports::{MockUserRepository, MockUserRoleRepository},
-        webhook::ports::MockWebhookRepository,
+        webhook::{entities::webhook_payload::WebhookPayload, ports::MockWebhookRepository},
     };
     use std::{sync::Arc, vec};
 
@@ -334,12 +405,25 @@ mod tests {
         }
 
         fn with_successful_realm_lookup(mut self, realm_name: &str, realm: Realm) -> Self {
+            let name = realm_name.to_string();
             Arc::get_mut(&mut self.realm_repo)
                 .unwrap()
                 .expect_get_by_name()
-                .with(eq(realm_name.to_string()))
+                .with(eq(name))
                 .times(1)
                 .return_once(move |_| Box::pin(async move { Ok(Some(realm)) }));
+
+            self
+        }
+
+        fn with_missing_realm_lookup(mut self, realm_name: &str) -> Self {
+            let name = realm_name.to_string();
+            Arc::get_mut(&mut self.realm_repo)
+                .unwrap()
+                .expect_get_by_name()
+                .with(eq(name))
+                .times(1)
+                .return_once(move |_| Box::pin(async move { Ok(None) }));
 
             self
         }
@@ -350,7 +434,17 @@ mod tests {
                 .expect_get_by_id()
                 .with(eq(role_id))
                 .times(1)
-                .return_once(move |_| Box::pin(async move { Ok(Some(role)) }));
+                .return_once(move |_| Box::pin(async move { Ok(Some(Unscoped::new(role))) }));
+            self
+        }
+
+        fn with_successful_role_create(mut self, expected: CreateRoleRequest, role: Role) -> Self {
+            Arc::get_mut(&mut self.role_repo)
+                .unwrap()
+                .expect_create()
+                .with(eq(expected))
+                .times(1)
+                .return_once(move |_| Box::pin(async move { Ok(role) }));
             self
         }
 
@@ -359,8 +453,10 @@ mod tests {
                 .unwrap()
                 .expect_get_user_roles()
                 .with(eq(user_id))
-                .times(1)
-                .return_once(move |_| Box::pin(async move { Ok(roles) }));
+                .returning(move |_| {
+                    let roles = roles.clone();
+                    Box::pin(async move { Ok(roles) })
+                });
             self
         }
 
@@ -383,7 +479,51 @@ mod tests {
                 .expect_get_by_client_id()
                 .with(eq(client_id.to_string()), eq(realm_id))
                 .times(1)
-                .return_once(move |_, _| Box::pin(async move { Ok(client) }));
+                .return_once(move |_, _| Box::pin(async move { Ok(Unscoped::new(client)) }));
+            self
+        }
+
+        fn with_successful_role_update(mut self, role_id: Uuid, role: Role) -> Self {
+            Arc::get_mut(&mut self.role_repo)
+                .unwrap()
+                .expect_update_by_id()
+                .with(
+                    function(move |role: &Scoped<Role>| role.get().id == role_id),
+                    always(),
+                )
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(role) }));
+            self
+        }
+
+        fn with_successful_role_permissions_update(mut self, role_id: Uuid, role: Role) -> Self {
+            Arc::get_mut(&mut self.role_repo)
+                .unwrap()
+                .expect_update_permissions_by_id()
+                .with(
+                    function(move |role: &Scoped<Role>| role.get().id == role_id),
+                    always(),
+                )
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(role) }));
+            self
+        }
+
+        fn with_security_event_store(mut self) -> Self {
+            Arc::get_mut(&mut self.security_event_repo)
+                .unwrap()
+                .expect_store_event()
+                .times(1)
+                .return_once(|_| Box::pin(async move { Ok(()) }));
+            self
+        }
+
+        fn with_role_webhook_notify(mut self) -> Self {
+            Arc::get_mut(&mut self.webhook_repo)
+                .unwrap()
+                .expect_notify::<Role>()
+                .times(1)
+                .return_once(|_, _: WebhookPayload<Role>| Box::pin(async move { Ok(()) }));
             self
         }
 
@@ -408,7 +548,6 @@ mod tests {
                 self.role_repo,
                 self.security_event_repo,
                 self.webhook_repo,
-                self.user_role_repo,
                 Arc::new(policy),
             )
         }
@@ -443,6 +582,90 @@ mod tests {
         assert_eq!(returned_role.id, role.id);
         assert_eq!(returned_role.name, "test-role");
         assert_eq!(returned_role.realm_id, realm.id);
+    }
+
+    #[tokio::test]
+    async fn test_create_realm_role_success() {
+        let realm = create_test_realm();
+        let user = create_test_user_with_realm(&realm);
+        let identity = Identity::User(user.clone());
+        let created_role = create_test_role_with_params(
+            realm.id,
+            "service-manager",
+            vec![
+                Permissions::ManageUsers.name(),
+                Permissions::ViewRoles.name(),
+            ],
+            None,
+        );
+        let create_request = CreateRoleRequest {
+            name: "service-manager".to_string(),
+            description: Some("Realm-wide service management role".to_string()),
+            permissions: vec![
+                Permissions::ManageUsers.name(),
+                Permissions::ViewRoles.name(),
+            ],
+            realm_id: realm.id,
+            client_id: None,
+        };
+        let admin_role = create_test_role_with_params(
+            realm.id,
+            "realm-admin",
+            vec![Permissions::ManageRealm.name()],
+            None,
+        );
+
+        let service = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(user.id, vec![admin_role])
+            .with_successful_role_create(create_request, created_role.clone())
+            .with_security_event_store()
+            .with_role_webhook_notify()
+            .build();
+
+        let result = service
+            .create_role(
+                identity,
+                CreateRoleInput {
+                    realm_name: realm.name,
+                    name: "service-manager".to_string(),
+                    description: Some("Realm-wide service management role".to_string()),
+                    permissions: vec![
+                        Permissions::ManageUsers.name(),
+                        Permissions::ViewRoles.name(),
+                    ],
+                },
+            )
+            .await;
+
+        let role = assert_success(result);
+        assert_eq!(role.client_id, None);
+        assert_eq!(role.name, "service-manager");
+    }
+
+    #[tokio::test]
+    async fn test_create_realm_role_with_missing_realm_fails() {
+        let realm = create_test_realm_with_name("missing-realm");
+        let user = create_test_user(realm.id);
+        let identity = Identity::User(user);
+
+        let service = RoleServiceTestBuilder::new()
+            .with_missing_realm_lookup(&realm.name)
+            .build();
+
+        let result = service
+            .create_role(
+                identity,
+                CreateRoleInput {
+                    realm_name: realm.name,
+                    name: "service-manager".to_string(),
+                    description: Some("Realm-wide service management role".to_string()),
+                    permissions: vec![Permissions::ManageUsers.name()],
+                },
+            )
+            .await;
+
+        assert_core_erro(result, CoreError::InvalidRealm);
     }
 
     #[tokio::test]
@@ -605,5 +828,332 @@ mod tests {
 
         let returned_role = assert_success(result);
         assert_eq!(returned_role.id, role_in_target.id);
+    }
+
+    #[tokio::test]
+    async fn test_get_role_scoped_to_url_realm_returns_not_found() {
+        let principal_realm = create_test_realm_with_name("principal");
+        let neighbor_realm = create_test_realm_with_name("neighbor");
+        let admin = create_test_user_with_realm(&principal_realm);
+        let identity = Identity::User(admin.clone());
+
+        let admin_role = create_test_role_with_params(
+            principal_realm.id,
+            "principal-viewer",
+            vec![Permissions::ViewRoles.name()],
+            None,
+        );
+
+        let foreign_role = create_test_role(neighbor_realm.id);
+
+        let service = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&principal_realm.name, principal_realm.clone())
+            .with_user_roles(admin.id, vec![admin_role])
+            .with_successful_role_lookup(foreign_role.id, foreign_role.clone())
+            .build();
+
+        let result = service
+            .get_role(identity, principal_realm.name.clone(), foreign_role.id)
+            .await;
+
+        assert!(matches!(result.unwrap_err(), CoreError::NotFound));
+    }
+
+    #[tokio::test]
+    async fn test_delete_role_scoped_to_url_realm_returns_not_found() {
+        let principal_realm = create_test_realm_with_name("principal");
+        let neighbor_realm = create_test_realm_with_name("neighbor");
+        let admin = create_test_user_with_realm(&principal_realm);
+        let identity = Identity::User(admin.clone());
+
+        let admin_role = create_test_role_with_params(
+            principal_realm.id,
+            "principal-manager",
+            vec![Permissions::ManageRoles.name()],
+            None,
+        );
+
+        let foreign_role = create_test_role(neighbor_realm.id);
+
+        let service = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&principal_realm.name, principal_realm.clone())
+            .with_user_roles(admin.id, vec![admin_role])
+            .with_successful_role_lookup(foreign_role.id, foreign_role.clone())
+            .build();
+
+        let result = service
+            .delete_role(identity, principal_realm.name.clone(), foreign_role.id)
+            .await;
+
+        assert!(matches!(result.unwrap_err(), CoreError::NotFound));
+    }
+
+    #[tokio::test]
+    async fn test_update_role_records_a_security_event() {
+        let realm = create_test_realm();
+        let user = create_test_user_with_realm(&realm);
+        let identity = Identity::User(user.clone());
+        let role = create_test_role(realm.id);
+        let admin_role = create_test_role_with_params(
+            realm.id,
+            "realm-admin",
+            vec![Permissions::ManageRealm.name()],
+            None,
+        );
+        let updated = create_test_role_with_params(realm.id, "renamed-role", vec![], None);
+
+        let service = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(user.id, vec![admin_role])
+            .with_successful_role_lookup(role.id, role.clone())
+            .with_successful_role_update(role.id, updated.clone())
+            .with_security_event_store()
+            .with_role_webhook_notify()
+            .build();
+
+        let result = service
+            .update_role(
+                identity,
+                UpdateRoleInput {
+                    realm_name: realm.name.clone(),
+                    role_id: role.id,
+                    name: Some("renamed-role".to_string()),
+                    description: None,
+                    require_mfa: None,
+                },
+            )
+            .await;
+
+        let returned = assert_success(result);
+        assert_eq!(returned.name, "renamed-role");
+    }
+
+    #[tokio::test]
+    async fn test_update_role_permissions_records_a_security_event() {
+        let realm = create_test_realm();
+        let user = create_test_user_with_realm(&realm);
+        let identity = Identity::User(user.clone());
+        let role = create_test_role(realm.id);
+        let admin_role = create_test_role_with_params(
+            realm.id,
+            "realm-admin",
+            vec![Permissions::ManageRealm.name()],
+            None,
+        );
+        let updated = create_test_role_with_params(
+            realm.id,
+            "test-role",
+            vec![Permissions::ManageUsers.name()],
+            None,
+        );
+
+        let service = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(user.id, vec![admin_role])
+            .with_successful_role_lookup(role.id, role.clone())
+            .with_successful_role_permissions_update(role.id, updated.clone())
+            .with_security_event_store()
+            .with_role_webhook_notify()
+            .build();
+
+        let result = service
+            .update_role_permissions(
+                identity,
+                realm.name.clone(),
+                role.id,
+                vec![Permissions::ManageUsers.name()],
+            )
+            .await;
+
+        let returned = assert_success(result);
+        assert_eq!(returned.permissions, vec![Permissions::ManageUsers.name()]);
+    }
+
+    #[tokio::test]
+    async fn test_manage_users_reads_roles_but_cannot_create_them() {
+        let realm = create_test_realm();
+        let user = create_test_user_with_realm(&realm);
+        let identity = Identity::User(user.clone());
+        let user_admin = create_test_role_with_params(
+            realm.id,
+            "user-admin",
+            vec![Permissions::ManageUsers.name()],
+            None,
+        );
+
+        // No `with_successful_role_create`: the mock panics if creation is reached.
+        let service = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(user.id, vec![user_admin])
+            .build();
+
+        let result = service
+            .create_role(
+                identity,
+                CreateRoleInput {
+                    realm_name: realm.name,
+                    name: "anything".to_string(),
+                    description: None,
+                    permissions: vec![],
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "manage_users must no longer edit roles, got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_manage_roles_cannot_grant_a_permission_it_does_not_hold() {
+        let realm = create_test_realm();
+        let user = create_test_user_with_realm(&realm);
+        let identity = Identity::User(user.clone());
+        let role = create_test_role(realm.id);
+        let role_admin = create_test_role_with_params(
+            realm.id,
+            "role-admin",
+            vec![Permissions::ManageRoles.name()],
+            None,
+        );
+
+        // The guard runs before the role is even loaded: no lookup, no write.
+        let service = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(user.id, vec![role_admin])
+            .build();
+
+        let result = service
+            .update_role_permissions(
+                identity,
+                realm.name.clone(),
+                role.id,
+                vec![Permissions::ManageRealm.name()],
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "granting manage_realm without holding it is an escalation, got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_manage_roles_grants_what_it_holds() {
+        let realm = create_test_realm();
+        let user = create_test_user_with_realm(&realm);
+        let identity = Identity::User(user.clone());
+        let role = create_test_role(realm.id);
+        let role_admin = create_test_role_with_params(
+            realm.id,
+            "role-admin",
+            vec![
+                Permissions::ManageRoles.name(),
+                Permissions::ViewUsers.name(),
+            ],
+            None,
+        );
+        let updated = create_test_role_with_params(
+            realm.id,
+            "test-role",
+            vec![Permissions::ViewUsers.name()],
+            None,
+        );
+
+        let service = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(user.id, vec![role_admin])
+            .with_successful_role_lookup(role.id, role.clone())
+            .with_successful_role_permissions_update(role.id, updated.clone())
+            .with_security_event_store()
+            .with_role_webhook_notify()
+            .build();
+
+        let result = service
+            .update_role_permissions(
+                identity,
+                realm.name.clone(),
+                role.id,
+                vec![Permissions::ViewUsers.name()],
+            )
+            .await;
+
+        let returned = assert_success(result);
+        assert_eq!(returned.permissions, vec![Permissions::ViewUsers.name()]);
+    }
+
+    fn list_request() -> PageRequest<RoleFilter, RoleSortField> {
+        PageRequest {
+            filter: RoleFilter {
+                name: Some("adm".to_string()),
+                require_mfa: Some(true),
+                ..RoleFilter::default()
+            },
+            ..PageRequest::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn list_roles_refuses_a_caller_without_view_rights_before_listing() {
+        let realm = create_test_realm();
+        let user = create_test_user_with_realm(&realm);
+        let identity = Identity::User(user.clone());
+
+        let mut builder = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_no_user_roles();
+        Arc::get_mut(&mut builder.role_repo)
+            .unwrap()
+            .expect_list()
+            .never();
+        let service = builder.build();
+
+        let result = service
+            .list_roles(identity, realm.name.clone(), list_request())
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_roles_pages_the_resolved_realm_with_the_request() {
+        let realm = create_test_realm();
+        let user = create_test_user_with_realm(&realm);
+        let identity = Identity::User(user.clone());
+        let viewer = create_test_role_with_params(
+            realm.id,
+            "viewer-role",
+            vec![Permissions::ViewRoles.name()],
+            None,
+        );
+        let listed = create_test_role(realm.id);
+        let expected_id = listed.id;
+        let realm_id = realm.id;
+
+        let mut builder = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(user.id, vec![viewer]);
+        Arc::get_mut(&mut builder.role_repo)
+            .unwrap()
+            .expect_list()
+            .withf(move |scope, request| scope.id() == realm_id && *request == list_request())
+            .times(1)
+            .return_once(move |_, request| {
+                let page = Page::new(vec![listed], 1, request.page, request.limit);
+                Box::pin(async move { Ok(page) })
+            });
+        let service = builder.build();
+
+        let page = service
+            .list_roles(identity, realm.name.clone(), list_request())
+            .await
+            .expect("listing succeeds");
+
+        assert_eq!(page.metadata().total, 1);
+        assert_eq!(page.data()[0].id, expected_id);
     }
 }

@@ -91,6 +91,10 @@ default
 {{- end -}}
 {{- end -}}
 
+{{- define "ferriskey.webapp.configJsonName" -}}
+{{ .Values.webapp.configJsonName | default (printf "%s-config" (include "ferriskey.webapp.name" .)) }}
+{{- end -}}
+
 {{- define "ferriskey.api.adminSecretName" -}}
 {{ .Values.api.admin.passwordSecret.name | default (printf "%s-admin" (include "ferriskey.api.name" .)) }}
 {{- end -}}
@@ -164,6 +168,17 @@ default
 {{- end -}}
 {{- else -}}
 {{ .value }}
+{{- end -}}
+{{- end -}}
+
+{{- define "ferriskey.validate.exposure" -}}
+{{- if and (or .Values.ingress.enabled .Values.gatewayAPI.httpRoute.enabled) (not .Values.publicHost) -}}
+{{- fail "publicHost is required when ingress.enabled or gatewayAPI.httpRoute.enabled is true" -}}
+{{- end -}}
+{{- if .Values.gatewayAPI.httpRoute.enabled -}}
+{{- if eq (len .Values.gatewayAPI.httpRoute.parentRefs) 0 -}}
+{{- fail "gatewayAPI.httpRoute.parentRefs is required when gatewayAPI.httpRoute.enabled is true" -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

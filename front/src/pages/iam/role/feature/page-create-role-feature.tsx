@@ -1,0 +1,72 @@
+import { useState } from 'react'
+import { useNavigate, useParams } from 'react-router'
+import { useCreateRole } from '@/api/role.api'
+import { useClientPicker } from '@/hooks/use-client-picker'
+import type { RouterParams } from '@/routes/router'
+import { createRoleSchema } from '@/pages/iam/role/schemas/create-role.schema'
+import { ROLES_URL } from '@/routes/router'
+import PageCreateRole, { type RoleScope } from '../ui/page-create-role'
+
+export default function PageCreateRoleFeature() {
+  const { realm_name } = useParams<RouterParams>()
+  const navigate = useNavigate()
+  const realm = realm_name ?? 'master'
+
+  const { mutate: createRole } = useCreateRole()
+
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [scope, setScope] = useState<RoleScope>('realm')
+  const [clientId, setClientId] = useState<string>()
+  const [permissions, setPermissions] = useState<string[]>([])
+
+  const clientPicker = useClientPicker({ realm, selectedId: clientId })
+
+  const parsed = createRoleSchema.safeParse({
+    name,
+    description,
+    scope,
+    clientId,
+    permissions,
+  })
+
+  const errors = parsed.success
+    ? {}
+    : {
+        name: parsed.error.issues.find((i) => i.path[0] === 'name')?.message,
+        clientId: parsed.error.issues.find((i) => i.path[0] === 'clientId')?.message,
+      }
+
+  const handleSubmit = () => {
+    if (!parsed.success) return
+
+    createRole(
+      {
+        realmName: realm,
+        clientId: scope === 'client' ? clientId : undefined,
+        body: { name, description, permissions },
+      },
+      { onSuccess: () => navigate(ROLES_URL(realm)) }
+    )
+  }
+
+  return (
+    <PageCreateRole
+      clientPicker={clientPicker}
+      name={name}
+      description={description}
+      scope={scope}
+      clientId={clientId}
+      permissions={permissions}
+      errors={errors}
+      canSubmit={parsed.success}
+      onNameChange={setName}
+      onDescriptionChange={setDescription}
+      onScopeChange={setScope}
+      onClientIdChange={setClientId}
+      onPermissionsChange={setPermissions}
+      onBack={() => navigate(ROLES_URL(realm))}
+      onSubmit={handleSubmit}
+    />
+  )
+}

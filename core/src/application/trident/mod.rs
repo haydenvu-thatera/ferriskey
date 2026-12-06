@@ -5,12 +5,16 @@ use crate::{
         common::entities::app_errors::CoreError,
         trident::ports::{
             BurnRecoveryCodeInput, BurnRecoveryCodeOutput, ChallengeOtpInput, ChallengeOtpOutput,
-            GenerateRecoveryCodeInput, GenerateRecoveryCodeOutput, SetupOtpInput, SetupOtpOutput,
-            TridentService, UpdatePasswordInput, VerifyOtpInput, VerifyOtpOutput,
-            WebAuthnPublicKeyAuthenticateInput, WebAuthnPublicKeyAuthenticateOutput,
-            WebAuthnPublicKeyCreateOptionsInput, WebAuthnPublicKeyCreateOptionsOutput,
-            WebAuthnPublicKeyRequestOptionsInput, WebAuthnPublicKeyRequestOptionsOutput,
-            WebAuthnValidatePublicKeyInput, WebAuthnValidatePublicKeyOutput,
+            CompletePasswordResetInput, CompletePasswordResetOutput, GenerateRecoveryCodeInput,
+            GenerateRecoveryCodeOutput, LoginProgress, MagicLinkInput, PasskeyAuthenticateInput,
+            PasskeyAuthenticateOutput, PasskeyRequestOptionsInput, RequestPasswordResetInput,
+            SetupOtpInput, SetupOtpOutput, TridentService, UpdatePasswordInput,
+            VerifyMagicLinkInput, VerifyMagicLinkOutput, VerifyOtpInput, VerifyOtpOutput,
+            VerifyResetTokenInput, WebAuthnPublicKeyAuthenticateInput,
+            WebAuthnPublicKeyAuthenticateOutput, WebAuthnPublicKeyCreateOptionsInput,
+            WebAuthnPublicKeyCreateOptionsOutput, WebAuthnPublicKeyRequestOptionsInput,
+            WebAuthnPublicKeyRequestOptionsOutput, WebAuthnValidatePublicKeyInput,
+            WebAuthnValidatePublicKeyOutput,
         },
     },
 };
@@ -56,7 +60,7 @@ impl TridentService for ApplicationService {
         &self,
         identity: Identity,
         input: UpdatePasswordInput,
-    ) -> Result<(), CoreError> {
+    ) -> Result<LoginProgress, CoreError> {
         self.trident_service.update_password(identity, input).await
     }
 
@@ -106,5 +110,48 @@ impl TridentService for ApplicationService {
         self.trident_service
             .webauthn_public_key_request_options(identity, input)
             .await
+    }
+
+    async fn passkey_request_options(
+        &self,
+        input: PasskeyRequestOptionsInput,
+    ) -> Result<WebAuthnPublicKeyRequestOptionsOutput, CoreError> {
+        self.trident_service.passkey_request_options(input).await
+    }
+
+    async fn passkey_authenticate(
+        &self,
+        input: PasskeyAuthenticateInput,
+    ) -> Result<PasskeyAuthenticateOutput, CoreError> {
+        self.trident_service.passkey_authenticate(input).await
+    }
+
+    async fn generate_magic_link(&self, input: MagicLinkInput) -> Result<(), CoreError> {
+        self.trident_service.generate_magic_link(input).await
+    }
+
+    async fn verify_magic_link(
+        &self,
+        input: VerifyMagicLinkInput,
+    ) -> Result<VerifyMagicLinkOutput, CoreError> {
+        self.trident_service.verify_magic_link(input).await
+    }
+
+    async fn request_password_reset(
+        &self,
+        input: RequestPasswordResetInput,
+    ) -> Result<(), CoreError> {
+        self.trident_service.request_password_reset(input).await
+    }
+
+    async fn complete_password_reset(
+        &self,
+        input: CompletePasswordResetInput,
+    ) -> Result<CompletePasswordResetOutput, CoreError> {
+        self.trident_service.complete_password_reset(input).await
+    }
+
+    async fn verify_reset_token(&self, input: VerifyResetTokenInput) -> Result<(), CoreError> {
+        self.trident_service.verify_reset_token(input).await
     }
 }

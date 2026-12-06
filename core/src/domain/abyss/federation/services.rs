@@ -7,7 +7,8 @@ use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
 use crate::domain::abyss::federation::entities::{
-    FederationMapping, FederationProvider, FederationType, SyncMode,
+    FederationMapping, FederationProvider, FederationProviderFilter, FederationProviderSortField,
+    FederationType, SyncMode,
 };
 use crate::domain::abyss::federation::ports::{
     FederationPolicy, FederationRepository, FederationService,
@@ -17,8 +18,10 @@ use crate::domain::abyss::federation::value_objects::{
 };
 use crate::domain::authentication::value_objects::Identity;
 use crate::domain::common::entities::app_errors::CoreError;
+use crate::domain::common::pagination::{Page, PageRequest};
 use crate::domain::common::policies::ensure_policy;
 use crate::domain::credential::ports::CredentialRepository;
+use crate::domain::realm::entities::{RealmScope, Scoped};
 use crate::domain::realm::ports::RealmRepository;
 use crate::domain::user::ports::UserRepository;
 use crate::domain::user::value_objects::{CreateUserRequest, UpdateUserRequest};
@@ -82,21 +85,16 @@ where
         realm_name: String,
         mut request: CreateProviderRequest,
     ) -> Result<FederationProvider, CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(realm_name)
-            .await?
-            .ok_or(CoreError::InvalidRealm)?;
-        let realm_id = realm.id;
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
 
         ensure_policy(
             self.policy
-                .can_create_federation_provider(identity, realm)
+                .can_create_federation_provider(&identity, scope.realm())
                 .await,
             "insufficient permissions to create provider",
         )?;
 
-        request.realm_id = realm_id.into();
+        request.realm_id = scope.id().into();
 
         // TODO: Validate config based on provider type
         self.federation_repository.create(request).await
@@ -109,30 +107,23 @@ where
         id: Uuid,
         realm_name: String,
     ) -> Result<FederationProvider, CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(realm_name)
-            .await?
-            .ok_or(CoreError::InvalidRealm)?;
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
 
         let provider = self
             .federation_repository
             .get_by_id(id)
             .await?
-            .ok_or(CoreError::NotFound)?;
-
-        if provider.realm_id != Into::<Uuid>::into(realm.id) {
-            return Err(CoreError::NotFound);
-        }
+            .ok_or(CoreError::NotFound)?
+            .in_realm(&scope)?;
 
         ensure_policy(
             self.policy
-                .can_view_federation_provider(&identity, realm)
+                .can_view_federation_provider(&identity, scope.realm())
                 .await,
             "insufficient permissions to view provider",
         )?;
 
-        Ok(provider)
+        Ok(provider.into_inner())
     }
 
     #[instrument(skip(self, identity, request))]
@@ -143,30 +134,23 @@ where
         id: Uuid,
         request: UpdateProviderRequest,
     ) -> Result<FederationProvider, CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(realm_name)
-            .await?
-            .ok_or(CoreError::InvalidRealm)?;
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
 
         let provider = self
             .federation_repository
             .get_by_id(id)
             .await?
-            .ok_or(CoreError::NotFound)?;
-
-        if provider.realm_id != Into::<Uuid>::into(realm.id) {
-            return Err(CoreError::NotFound);
-        }
+            .ok_or(CoreError::NotFound)?
+            .in_realm(&scope)?;
 
         ensure_policy(
             self.policy
-                .can_update_federation_provider(&identity, realm)
+                .can_update_federation_provider(&identity, scope.realm())
                 .await,
             "insufficient permissions to update provider",
         )?;
 
-        self.federation_repository.update(id, request).await
+        self.federation_repository.update(&provider, request).await
     }
 
     #[instrument(skip(self, identity))]
@@ -176,66 +160,60 @@ where
         id: Uuid,
         realm_name: String,
     ) -> Result<(), CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(realm_name)
-            .await?
-            .ok_or(CoreError::InvalidRealm)?;
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
 
         let provider = self
             .federation_repository
             .get_by_id(id)
             .await?
-            .ok_or(CoreError::NotFound)?;
-
-        if provider.realm_id != Into::<Uuid>::into(realm.id) {
-            error!("Provider realm ID does not match requested realm");
-            return Err(CoreError::NotFound);
-        }
+            .ok_or(CoreError::NotFound)?
+            .in_realm(&scope)?;
 
         info!("try deleting federation provider with ID: {}", id);
 
         ensure_policy(
             self.policy
-                .can_delete_federation_provider(&identity, realm)
+                .can_delete_federation_provider(&identity, scope.realm())
                 .await,
             "insufficient permissions to delete provider",
         )?;
 
-        self.federation_repository.delete(id).await
+        self.federation_repository.delete(&provider).await
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip(self, identity, request))]
     async fn list_federation_providers(
         &self,
         identity: Identity,
         realm_name: String,
-    ) -> Result<Vec<FederationProvider>, CoreError> {
-        let realm = self
-            .realm_repository
-            .get_by_name(realm_name)
-            .await?
-            .ok_or(CoreError::InvalidRealm)?;
+        request: PageRequest<FederationProviderFilter, FederationProviderSortField>,
+    ) -> Result<Page<FederationProvider>, CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
 
-        self.federation_repository
-            .list_by_realm(realm.id.into())
-            .await
+        ensure_policy(
+            self.policy
+                .can_view_federation_provider(&identity, scope.realm())
+                .await,
+            "insufficient permissions to list providers",
+        )?;
+
+        self.federation_repository.list(&scope, &request).await
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip(self, identity))]
     async fn test_federation_connection(
         &self,
+        identity: Identity,
+        realm_name: String,
         id: Uuid,
     ) -> Result<TestConnectionResult, CoreError> {
-        let provider = self
-            .federation_repository
-            .get_by_id(id)
-            .await?
-            .ok_or(CoreError::NotFound)?;
+        let (_, provider) = self
+            .resolve_provider_for_management(&identity, &realm_name, id)
+            .await?;
 
-        match provider.provider_type {
+        match provider.get().provider_type {
             FederationType::Ldap | FederationType::ActiveDirectory => {
-                self.ldap_client.test_connection(&provider).await
+                self.ldap_client.test_connection(provider.get()).await
             }
             _ => Ok(TestConnectionResult {
                 success: false,
@@ -245,26 +223,28 @@ where
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip(self, identity))]
     async fn sync_federation_users(
         &self,
+        identity: Identity,
+        realm_name: String,
         id: Uuid,
         mode: SyncMode,
     ) -> Result<SyncResult, CoreError> {
-        let provider = self
-            .federation_repository
-            .get_by_id(id)
-            .await?
-            .ok_or(CoreError::NotFound)?;
+        let (scope, provider) = self
+            .resolve_provider_for_management(&identity, &realm_name, id)
+            .await?;
 
         info!(
             "Starting federation sync for provider '{}' (ID: {}), mode: {:?}",
-            provider.name, id, mode
+            provider.get().name,
+            id,
+            mode
         );
 
-        match provider.provider_type {
+        match provider.get().provider_type {
             FederationType::Ldap | FederationType::ActiveDirectory => {
-                self.sync_ldap_users(&provider, mode).await
+                self.sync_ldap_users(&scope, &provider, mode).await
             }
             _ => Err(CoreError::Configuration(
                 "Provider type does not support sync".to_string(),
@@ -281,6 +261,31 @@ where
     U: UserRepository,
     CR: CredentialRepository,
 {
+    async fn resolve_provider_for_management(
+        &self,
+        identity: &Identity,
+        realm_name: &str,
+        id: Uuid,
+    ) -> Result<(RealmScope, Scoped<FederationProvider>), CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), realm_name).await?;
+
+        ensure_policy(
+            self.policy
+                .can_update_federation_provider(identity, scope.realm())
+                .await,
+            "insufficient permissions to operate this provider",
+        )?;
+
+        let provider = self
+            .federation_repository
+            .get_by_id(id)
+            .await?
+            .ok_or(CoreError::NotFound)?
+            .in_realm(&scope)?;
+
+        Ok((scope, provider))
+    }
+
     /// Comprehensive LDAP user synchronization with reconciliation
     ///
     /// This method performs a "diff" between LDAP and the local database:
@@ -295,7 +300,8 @@ where
     #[instrument(skip(self, provider))]
     async fn sync_ldap_users(
         &self,
-        provider: &FederationProvider,
+        scope: &RealmScope,
+        provider: &Scoped<FederationProvider>,
         mode: SyncMode,
     ) -> Result<SyncResult, CoreError> {
         // Start timing
@@ -304,7 +310,9 @@ where
 
         info!(
             "Starting sync for provider '{}' (ID: {}), mode: {:?}",
-            provider.name, provider.id, mode
+            provider.get().name,
+            provider.get().id,
+            mode
         );
 
         let mut result = SyncResult {
@@ -320,8 +328,11 @@ where
         };
 
         // Step 1: Fetch all users from LDAP
-        info!("Fetching users from LDAP provider '{}'", provider.name);
-        let ldap_users = match self.ldap_client.search_users(provider, None).await {
+        info!(
+            "Fetching users from LDAP provider '{}'",
+            provider.get().name
+        );
+        let ldap_users = match self.ldap_client.search_users(provider.get(), None).await {
             Ok(users) => {
                 info!("Found {} users in LDAP", users.len());
                 users
@@ -344,11 +355,11 @@ where
         // Step 3: Fetch all existing federation mappings for this provider (optimized batch fetch)
         info!(
             "Fetching existing federation mappings for provider '{}'",
-            provider.name
+            provider.get().name
         );
         let existing_mappings = self
             .federation_repository
-            .list_mappings_by_provider(provider.id)
+            .list_mappings_by_provider(provider)
             .await?;
 
         info!(
@@ -377,7 +388,7 @@ where
             let existing_mapping = mappings_by_external_id.remove(&ldap_user.external_id);
 
             match self
-                .reconcile_user_optimized(provider, &ldap_user, existing_mapping, mode)
+                .reconcile_user_optimized(provider, scope, &ldap_user, existing_mapping, mode)
                 .await
             {
                 Ok(action) => match action {
@@ -397,6 +408,14 @@ where
                     }
                     ReconcileAction::NoChange => {
                         // User exists and is up to date
+                    }
+                    ReconcileAction::Skipped => {
+                        result.failed += 1;
+                        result.errors.push(SyncError {
+                            username: Some(ldap_user.username.clone()),
+                            external_id: ldap_user.external_id.clone(),
+                            error: "a local account with this username already exists and is not federated; link it explicitly before syncing".to_string(),
+                        });
                     }
                 },
                 Err(e) => {
@@ -419,7 +438,7 @@ where
         if mode == SyncMode::Force {
             info!("Checking for users to disable (Force mode enabled)");
             match self
-                .disable_missing_users(provider, &ldap_external_ids)
+                .disable_missing_users(provider, scope, &ldap_external_ids)
                 .await
             {
                 Ok(disabled_count) => {
@@ -472,59 +491,62 @@ where
     #[instrument(skip(self, provider, ldap_user))]
     async fn reconcile_user(
         &self,
-        provider: &FederationProvider,
+        provider: &Scoped<FederationProvider>,
+        scope: &RealmScope,
         ldap_user: &crate::domain::abyss::federation::entities::FederatedUser,
         mode: SyncMode,
     ) -> Result<ReconcileAction, CoreError> {
         // Check if mapping exists
         let existing_mapping = self
             .federation_repository
-            .get_mapping(provider.id, &ldap_user.external_id)
+            .get_mapping(provider, &ldap_user.external_id)
             .await?;
 
         match existing_mapping {
             Some(mapping) => {
                 // User exists - check if update is needed
-                let user = self.user_repository.get_by_id(mapping.user_id).await?;
+                let user = self
+                    .user_repository
+                    .get_by_id(mapping.user_id)
+                    .await?
+                    .in_realm(scope)?;
 
                 let needs_update = match mode {
                     SyncMode::Force => true, // Always update in Force mode
                     SyncMode::Import | SyncMode::LinkOnly => {
                         // Check if attributes have changed
-                        user.email != ldap_user.email.clone().unwrap_or_default()
-                            || user.firstname != ldap_user.first_name.clone().unwrap_or_default()
-                            || user.lastname != ldap_user.last_name.clone().unwrap_or_default()
+                        user.get().email.as_deref().unwrap_or("")
+                            != ldap_user.email.as_deref().unwrap_or("")
+                            || user.get().firstname.as_deref().unwrap_or("")
+                                != ldap_user.first_name.as_deref().unwrap_or("")
+                            || user.get().lastname.as_deref().unwrap_or("")
+                                != ldap_user.last_name.as_deref().unwrap_or("")
                     }
                 };
 
                 if needs_update && mode != SyncMode::LinkOnly {
                     // Update user attributes
                     let update_request = UpdateUserRequest {
-                        email: ldap_user
-                            .email
-                            .clone()
-                            .unwrap_or_else(|| user.email.clone()),
+                        username: None,
+                        email: ldap_user.email.clone().or(user.get().email.clone()),
                         firstname: ldap_user
                             .first_name
                             .clone()
-                            .unwrap_or_else(|| user.firstname.clone()),
-                        lastname: ldap_user
-                            .last_name
-                            .clone()
-                            .unwrap_or_else(|| user.lastname.clone()),
+                            .or(user.get().firstname.clone()),
+                        lastname: ldap_user.last_name.clone().or(user.get().lastname.clone()),
                         enabled: true, // Re-enable if was disabled
-                        email_verified: user.email_verified,
+                        email_verified: user.get().email_verified,
                         required_actions: None,
                     };
 
                     self.user_repository
-                        .update_user(user.id, update_request)
+                        .update_user(&user, update_request)
                         .await?;
 
                     // Update mapping timestamp
                     let updated_mapping = FederationMapping {
                         id: mapping.id,
-                        provider_id: provider.id,
+                        provider_id: provider.get().id,
                         user_id: mapping.user_id,
                         external_id: ldap_user.external_id.clone(),
                         external_username: ldap_user.username.clone(),
@@ -533,7 +555,7 @@ where
                         last_synced_at: Utc::now(),
                     };
                     self.federation_repository
-                        .update_mapping(updated_mapping)
+                        .update_mapping(provider, updated_mapping)
                         .await?;
 
                     Ok(ReconcileAction::Updated)
@@ -544,11 +566,12 @@ where
             None => {
                 // New user - create both user and mapping
                 let create_request = CreateUserRequest {
-                    realm_id: provider.realm_id.into(),
+                    id: None,
+                    realm_id: provider.get().realm_id.into(),
                     username: ldap_user.username.clone(),
-                    email: ldap_user.email.clone().unwrap_or_default(),
-                    firstname: ldap_user.first_name.clone().unwrap_or_default(),
-                    lastname: ldap_user.last_name.clone().unwrap_or_default(),
+                    email: ldap_user.email.clone(),
+                    firstname: ldap_user.first_name.clone(),
+                    lastname: ldap_user.last_name.clone(),
                     enabled: true,
                     email_verified: false,
                     client_id: None,
@@ -559,7 +582,7 @@ where
                 // Create federation mapping
                 let mapping = FederationMapping {
                     id: Uuid::new_v4(),
-                    provider_id: provider.id,
+                    provider_id: provider.get().id,
                     user_id: new_user.id,
                     external_id: ldap_user.external_id.clone(),
                     external_username: ldap_user.username.clone(),
@@ -582,7 +605,8 @@ where
     #[instrument(skip(self, provider, ldap_user, existing_mapping))]
     async fn reconcile_user_optimized(
         &self,
-        provider: &FederationProvider,
+        provider: &Scoped<FederationProvider>,
+        scope: &RealmScope,
         ldap_user: &crate::domain::abyss::federation::entities::FederatedUser,
         existing_mapping: Option<FederationMapping>,
         mode: SyncMode,
@@ -590,46 +614,48 @@ where
         match existing_mapping {
             Some(mapping) => {
                 // User exists - check if update is needed
-                let user = self.user_repository.get_by_id(mapping.user_id).await?;
+                let user = self
+                    .user_repository
+                    .get_by_id(mapping.user_id)
+                    .await?
+                    .in_realm(scope)?;
 
                 let needs_update = match mode {
                     SyncMode::Force => true, // Always update in Force mode
                     SyncMode::Import | SyncMode::LinkOnly => {
                         // Check if attributes have changed
-                        user.email != ldap_user.email.clone().unwrap_or_default()
-                            || user.firstname != ldap_user.first_name.clone().unwrap_or_default()
-                            || user.lastname != ldap_user.last_name.clone().unwrap_or_default()
+                        user.get().email.as_deref().unwrap_or("")
+                            != ldap_user.email.as_deref().unwrap_or("")
+                            || user.get().firstname.as_deref().unwrap_or("")
+                                != ldap_user.first_name.as_deref().unwrap_or("")
+                            || user.get().lastname.as_deref().unwrap_or("")
+                                != ldap_user.last_name.as_deref().unwrap_or("")
                     }
                 };
 
                 if needs_update && mode != SyncMode::LinkOnly {
                     // Update user attributes
                     let update_request = UpdateUserRequest {
-                        email: ldap_user
-                            .email
-                            .clone()
-                            .unwrap_or_else(|| user.email.clone()),
+                        username: None,
+                        email: ldap_user.email.clone().or(user.get().email.clone()),
                         firstname: ldap_user
                             .first_name
                             .clone()
-                            .unwrap_or_else(|| user.firstname.clone()),
-                        lastname: ldap_user
-                            .last_name
-                            .clone()
-                            .unwrap_or_else(|| user.lastname.clone()),
+                            .or(user.get().firstname.clone()),
+                        lastname: ldap_user.last_name.clone().or(user.get().lastname.clone()),
                         enabled: true, // Re-enable if was disabled
-                        email_verified: user.email_verified,
+                        email_verified: user.get().email_verified,
                         required_actions: None,
                     };
 
                     self.user_repository
-                        .update_user(user.id, update_request)
+                        .update_user(&user, update_request)
                         .await?;
 
                     // Update mapping timestamp
                     let updated_mapping = FederationMapping {
                         id: mapping.id,
-                        provider_id: provider.id,
+                        provider_id: provider.get().id,
                         user_id: mapping.user_id,
                         external_id: ldap_user.external_id.clone(),
                         external_username: ldap_user.username.clone(),
@@ -638,7 +664,7 @@ where
                         last_synced_at: Utc::now(),
                     };
                     self.federation_repository
-                        .update_mapping(updated_mapping)
+                        .update_mapping(provider, updated_mapping)
                         .await?;
 
                     Ok(ReconcileAction::Updated)
@@ -655,52 +681,32 @@ where
 
                 let existing_user = self
                     .user_repository
-                    .get_by_username(ldap_user.username.clone(), provider.realm_id.into())
+                    .get_by_username(ldap_user.username.clone(), provider.get().realm_id.into())
                     .await;
 
                 let user = match existing_user {
                     Ok(user) => {
                         // User exists but has no mapping - link it (orphan user case)
                         warn!(
-                            "Found existing user '{}' (ID: {}) without federation mapping, linking to LDAP provider '{}'",
-                            user.username, user.id, provider.name
+                            "Refusing to link local user '{}' (ID: {}) to LDAP provider '{}': the account exists locally with no federation mapping, so claiming it from the directory would hand it to whoever controls that username",
+                            user.username,
+                            user.id,
+                            provider.get().name
                         );
 
-                        // Update user attributes from LDAP
-                        let update_request = UpdateUserRequest {
-                            email: ldap_user
-                                .email
-                                .clone()
-                                .unwrap_or_else(|| user.email.clone()),
-                            firstname: ldap_user
-                                .first_name
-                                .clone()
-                                .unwrap_or_else(|| user.firstname.clone()),
-                            lastname: ldap_user
-                                .last_name
-                                .clone()
-                                .unwrap_or_else(|| user.lastname.clone()),
-                            enabled: true,
-                            email_verified: user.email_verified,
-                            required_actions: None,
-                        };
-
-                        self.user_repository
-                            .update_user(user.id, update_request)
-                            .await?;
-
-                        user
+                        return Ok(ReconcileAction::Skipped);
                     }
                     Err(_) => {
                         // User doesn't exist - create new user
                         info!("Creating new user '{}' from LDAP", ldap_user.username);
 
                         let create_request = CreateUserRequest {
-                            realm_id: provider.realm_id.into(),
+                            id: None,
+                            realm_id: provider.get().realm_id.into(),
                             username: ldap_user.username.clone(),
-                            email: ldap_user.email.clone().unwrap_or_default(),
-                            firstname: ldap_user.first_name.clone().unwrap_or_default(),
-                            lastname: ldap_user.last_name.clone().unwrap_or_default(),
+                            email: ldap_user.email.clone(),
+                            firstname: ldap_user.first_name.clone(),
+                            lastname: ldap_user.last_name.clone(),
                             enabled: true,
                             email_verified: false,
                             client_id: None,
@@ -713,12 +719,14 @@ where
                 // Create federation mapping for both cases (orphan or new user)
                 info!(
                     "Creating federation mapping for user '{}' (ID: {}) to provider '{}'",
-                    user.username, user.id, provider.name
+                    user.username,
+                    user.id,
+                    provider.get().name
                 );
 
                 let mapping = FederationMapping {
                     id: Uuid::new_v4(),
-                    provider_id: provider.id,
+                    provider_id: provider.get().id,
                     user_id: user.id,
                     external_id: ldap_user.external_id.clone(),
                     external_username: ldap_user.username.clone(),
@@ -737,8 +745,8 @@ where
                 );
 
                 let credential_data = serde_json::json!({
-                    "provider_id": provider.id.to_string(),
-                    "provider_type": provider.provider_type.to_string(),
+                    "provider_id": provider.get().id.to_string(),
+                    "provider_type": provider.get().provider_type.to_string(),
                 });
 
                 // Check if user already has a federated credential to avoid duplicates
@@ -760,7 +768,7 @@ where
                             user.id,
                             "password".to_string(),
                             "federated".to_string(), // Marker that indicates LDAP authentication
-                            Some(format!("Federated - {}", provider.name)),
+                            Some(format!("Federated - {}", provider.get().name)),
                             credential_data,
                         )
                         .await;
@@ -783,18 +791,19 @@ where
     #[instrument(skip(self, provider, ldap_external_ids))]
     async fn disable_missing_users(
         &self,
-        provider: &FederationProvider,
+        provider: &Scoped<FederationProvider>,
+        scope: &RealmScope,
         ldap_external_ids: &HashSet<String>,
     ) -> Result<u32, CoreError> {
         info!(
             "Checking for users to disable (not found in LDAP) for provider '{}'",
-            provider.name
+            provider.get().name
         );
 
         // Fetch all mappings for this provider
         let all_mappings = self
             .federation_repository
-            .list_mappings_by_provider(provider.id)
+            .list_mappings_by_provider(provider)
             .await?;
 
         let mut disabled_count = 0;
@@ -809,22 +818,28 @@ where
                 );
 
                 // Fetch the user to get current values
-                match self.user_repository.get_by_id(mapping.user_id).await {
+                match self
+                    .user_repository
+                    .get_by_id(mapping.user_id)
+                    .await
+                    .and_then(|user| user.in_realm(scope))
+                {
                     Ok(user) => {
                         // Only disable if not already disabled
-                        if user.enabled {
+                        if user.get().enabled {
                             let update_request = UpdateUserRequest {
-                                email: user.email.clone(),
-                                firstname: user.firstname.clone(),
-                                lastname: user.lastname.clone(),
+                                username: None,
+                                email: user.get().email.clone(),
+                                firstname: user.get().firstname.clone(),
+                                lastname: user.get().lastname.clone(),
                                 enabled: false, // Disable the user
-                                email_verified: user.email_verified,
+                                email_verified: user.get().email_verified,
                                 required_actions: None,
                             };
 
                             match self
                                 .user_repository
-                                .update_user(mapping.user_id, update_request)
+                                .update_user(&user, update_request)
                                 .await
                             {
                                 Ok(_) => {
@@ -863,4 +878,142 @@ enum ReconcileAction {
     Created,
     Updated,
     NoChange,
+    Skipped,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::abyss::federation::ports::MockFederationRepository;
+    use crate::domain::client::ports::MockClientRepository;
+    use crate::domain::common::policies::FerriskeyPolicy;
+    use crate::domain::common::services::tests::{
+        create_test_realm_with_name, create_test_user_identity_with_realm,
+    };
+    use crate::domain::credential::ports::MockCredentialRepository;
+    use crate::domain::realm::entities::Realm;
+    use crate::domain::realm::ports::MockRealmRepository;
+    use crate::domain::role::entities::Role;
+    use crate::domain::role::entities::permission::Permissions;
+    use crate::domain::user::ports::{MockUserRepository, MockUserRoleRepository};
+
+    type TestService = FederationServiceImpl<
+        MockRealmRepository,
+        MockFederationRepository,
+        FerriskeyPolicy<MockUserRepository, MockClientRepository, MockUserRoleRepository>,
+        MockUserRepository,
+        MockCredentialRepository,
+    >;
+
+    fn role_with(realm: &Realm, permissions: Vec<String>) -> Role {
+        Role {
+            id: Uuid::new_v4(),
+            name: "caller".to_string(),
+            description: None,
+            permissions,
+            realm_id: realm.id,
+            client_id: None,
+            client: None,
+            require_mfa: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn service(
+        realm: Realm,
+        caller_id: Uuid,
+        roles: Vec<Role>,
+        repository: MockFederationRepository,
+    ) -> TestService {
+        let mut realm_repository = MockRealmRepository::new();
+        realm_repository
+            .expect_get_by_name()
+            .with(mockall::predicate::eq("test-realm".to_string()))
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(Some(realm)) }));
+        let mut user_role_repository = MockUserRoleRepository::new();
+        user_role_repository
+            .expect_get_user_roles()
+            .with(mockall::predicate::eq(caller_id))
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(roles) }));
+        let user_repository = Arc::new(MockUserRepository::new());
+        let policy = FerriskeyPolicy::new(
+            user_repository.clone(),
+            Arc::new(MockClientRepository::new()),
+            Arc::new(user_role_repository),
+        );
+
+        FederationServiceImpl::new(
+            Arc::new(realm_repository),
+            Arc::new(repository),
+            user_repository,
+            Arc::new(MockCredentialRepository::new()),
+            Arc::new(policy),
+        )
+    }
+
+    fn list_request() -> PageRequest<FederationProviderFilter, FederationProviderSortField> {
+        PageRequest {
+            filter: FederationProviderFilter {
+                name: Some("corp".to_string()),
+                synced: Some(false),
+                ..FederationProviderFilter::default()
+            },
+            ..PageRequest::default()
+        }
+    }
+
+    fn caller_of(identity: &Identity) -> Uuid {
+        match identity {
+            Identity::User(user) => user.id,
+            _ => panic!("Expected user identity"),
+        }
+    }
+
+    #[tokio::test]
+    async fn list_federation_providers_refuses_a_caller_without_view_rights_before_listing() {
+        let realm = create_test_realm_with_name("test-realm");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let caller_id = caller_of(&identity);
+        let mut repository = MockFederationRepository::new();
+        repository.expect_list().never();
+        let service = service(realm, caller_id, vec![], repository);
+
+        let result = service
+            .list_federation_providers(identity, "test-realm".to_string(), list_request())
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_federation_providers_pages_the_resolved_realm_with_the_request() {
+        let realm = create_test_realm_with_name("test-realm");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let caller_id = caller_of(&identity);
+        let viewer = role_with(&realm, vec![Permissions::ViewRealm.name()]);
+        let realm_id = realm.id;
+        let mut repository = MockFederationRepository::new();
+        repository
+            .expect_list()
+            .withf(move |scope, request| scope.id() == realm_id && *request == list_request())
+            .times(1)
+            .return_once(move |_, request| {
+                let page = Page::new(vec![], 7, request.page, request.limit);
+                Box::pin(async move { Ok(page) })
+            });
+        let service = service(realm, caller_id, vec![viewer], repository);
+
+        let page = service
+            .list_federation_providers(identity, "test-realm".to_string(), list_request())
+            .await
+            .expect("listing succeeds");
+
+        assert_eq!(page.metadata().total, 7);
+    }
 }

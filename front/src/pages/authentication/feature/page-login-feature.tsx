@@ -1,136 +1,130 @@
-import { useAuthenticateMutation } from '@/api/auth.api'
-import { zodResolver } from '@hookform/resolvers/zod'
-import { useCallback, useEffect, useState } from 'react'
-import { useForm } from 'react-hook-form'
-import { useNavigate, useParams } from 'react-router'
-import { z } from 'zod'
-import PageLogin from '../ui/page-login'
-import { toast } from 'sonner'
-import { AuthenticationStatus } from '@/api/api.interface.ts'
 import { useGetLoginSettings } from '@/api/realm.api'
-
-const authenticateSchema = z.object({
-  username: z.string().min(1, { message: 'Username is required' }),
-  password: z.string().min(1, { message: 'Password is required' }),
-})
-
-export type AuthenticateSchema = z.infer<typeof authenticateSchema>
+import FloatingActionBar from '@/components/ui/floating-action-bar'
+import { useCallback, useEffect } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useLoginForm } from '../hooks/use-login-form'
+import { useMagicLinkAuth } from '../hooks/use-magic-link-auth'
+import { useOAuthParams } from '../hooks/use-oauth-params'
+import { usePasskeyAuth } from '../hooks/use-passkey-auth'
+import { useSessionRefresh } from '../hooks/use-session-refresh'
+import PageLogin, { LoginErrorPage } from '../ui/page-login'
+import { useAuth } from '@/hooks/use-auth'
+import { useNavigate } from 'react-router'
+import { AUTH_NAMESPACE } from '../constants'
+import { resolveLoginSession } from './login-session'
+export type { AuthenticateSchema } from '../hooks/use-login-form'
 
 export default function PageLoginFeature() {
-  const { realm_name } = useParams()
-  const [isAuthInitiated, setIsAuthInitiated] = useState<boolean>(false)
-  const [isSetup, setIsSetup] = useState(false)
   const navigate = useNavigate()
+  const { t } = useTranslation(AUTH_NAMESPACE)
+  const { isAuthenticated, clearAuthState } = useAuth()
+  const { realm_name, sessionExpired, isAuthInitiated, loginError, getAuthParamsFromUrl, getOAuthParams } =
+    useOAuthParams()
+
+  const sessionAction = resolveLoginSession({ isAuthenticated, isAuthInitiated, sessionExpired })
+
+  useEffect(() => {
+    if (sessionAction === 'discard-stale-session') {
+      clearAuthState(false)
+      return
+    }
+
+    if (sessionAction === 'enter-console') {
+      navigate(`/realms/${realm_name}/overview`, { replace: true })
+    }
+  }, [sessionAction, clearAuthState, navigate, realm_name])
 
   const { data: loginSettings } = useGetLoginSettings({ realm: realm_name })
 
+  const { form, onSubmit, errorMessage, isSessionError, isMaintenanceError } =
+    useLoginForm({
+      realm_name,
+      loginError,
+      getAuthParamsFromUrl,
+    })
 
-  const getOAuthParams = useCallback(() => {
-    const state = crypto.randomUUID()
-    sessionStorage.setItem('oauth_state', state)
+  const getRememberMe = useCallback(
+    () => Boolean(loginSettings?.remember_me_enabled && form.getValues('remember_me')),
+    [form, loginSettings?.remember_me_enabled]
+  )
 
-    return {
-      query: new URLSearchParams({
-        response_type: 'code',
-        client_id: 'security-admin-console',
-        redirect_uri: `${window.location.origin}/realms/${realm_name ?? 'master'}/authentication/callback`, // URL de callback de votre app
-        scope: 'openid profile email',
-        state,
-      }).toString(),
-      realm: realm_name ?? 'master',
-    }
-  }, [realm_name])
-
-  const {
-    mutate: authenticate,
-    data: authenticateData,
-    status: authenticateStatus,
-  } = useAuthenticateMutation()
-
-  const form = useForm<AuthenticateSchema>({
-    resolver: zodResolver(authenticateSchema),
-    defaultValues: {
-      username: '',
-      password: '',
-    },
+  const { onPasskeyLogin, isPasskeyLoading } = usePasskeyAuth({
+    realm_name,
+    enabled: Boolean(loginSettings?.passkey_enabled),
+    isAuthInitiated,
+    getRememberMe,
   })
 
-  useEffect(() => {
-    if (!authenticateData) return
-    if (authenticateData.url) {
-      window.location.href = authenticateData.url
-    }
+  const {
+    magicLinkForm,
+    magicLinkStep,
+    isMagicLinkLoading,
+    onMagicLinkLogin,
+    onMagicLinkBack,
+    onMagicLinkSubmit,
+  } = useMagicLinkAuth({ realm_name, getRememberMe })
 
-    if (
-      authenticateData.status === AuthenticationStatus.RequiresActions &&
-      authenticateData.required_actions &&
-      authenticateData.required_actions.length > 0 &&
-      authenticateData.token
-    ) {
-      const firstRequiredAction = authenticateData.required_actions[0]
+  const isRedirecting = !isAuthInitiated && !loginError && !sessionExpired
 
-      navigate(
-        `/realms/${realm_name}/authentication/required-action?execution=${firstRequiredAction.toUpperCase()}&client_data=${authenticateData.token}`
-      )
-    }
-
-    if (authenticateData.status === AuthenticationStatus.RequiresOtpChallenge) {
-      navigate(`/realms/${realm_name}/authentication/otp?token=${authenticateData.token}`)
-    }
-  }, [authenticateData, form, navigate, realm_name])
-
-  function onSubmit(data: AuthenticateSchema) {
-    const cookies = document.cookie.split(';').reduce(
-      (acc, cookie) => {
-        const [key, value] = cookie.trim().split('=')
-        acc[key] = value
-        return acc
-      },
-      {} as Record<string, string>
-    )
-
-    const sessionCode = cookies['FERRISKEY_SESSION'] || '123456' // Fallback to default if not found
-    authenticate({
-      data,
-      realm: realm_name ?? 'master',
-      clientId: 'security-admin-console',
-      sessionCode,
+  const { showFloatingActionBar, countdown, cancelAutoRefresh, restartAuthFlow } =
+    useSessionRefresh({
+      isRedirecting,
+      isSessionError,
+      getOAuthParams,
     })
+
+  useEffect(() => {
+    if (isRedirecting) {
+      void getOAuthParams().then(({ query, realm }) => {
+        window.location.href = `${window.apiUrl}/realms/${realm}/protocol/openid-connect/auth?${query}`
+      })
+    }
+  }, [isRedirecting, getOAuthParams])
+
+  if (isRedirecting) {
+    return <PageLogin form={form} onSubmit={onSubmit} isLoading loginSettings={loginSettings} />
   }
 
-  useEffect(() => {
-    const urlParams = new URLSearchParams(window.location.search)
-    const clientId = urlParams.get('client_id')
-    const redirectUri = urlParams.get('redirect_uri')
-
-    if (clientId && redirectUri) {
-      setIsAuthInitiated(true)
-    }
-
-    setIsSetup(true)
-  }, [])
-
-  useEffect(() => {
-    if (isSetup && !isAuthInitiated) {
-      const { query, realm } = getOAuthParams()
-      window.location.href = `${window.apiUrl}/realms/${realm}/protocol/openid-connect/auth?${query}`
-    }
-  }, [isSetup, isAuthInitiated, getOAuthParams])
-
-  useEffect(() => {
-    if (authenticateStatus === 'error') {
-      toast.error('Authentication failed. Please check your credentials and try again.')
-    }
-  }, [authenticateStatus, form])
+  // Fatal configuration error (e.g. "Invalid redirect URI", "Client not found").
+  // The backend redirected here because it can't trust the redirect_uri.
+  // Show a clean error card — do NOT render the login form or retry the OAuth flow.
+  if (loginError && !isAuthInitiated) {
+    return <LoginErrorPage errorMessage={loginError} />
+  }
 
   if (!loginSettings) return null
 
   return (
-    <PageLogin
-      form={form}
-      onSubmit={onSubmit}
-      isError={undefined}
-      loginSettings={loginSettings}
-    />
+    <>
+      <PageLogin
+        form={form}
+        onSubmit={onSubmit}
+        isError={undefined}
+        loginSettings={loginSettings}
+        errorMessage={errorMessage}
+        isMaintenanceError={isMaintenanceError}
+        onPasskeyLogin={loginSettings?.passkey_enabled ? onPasskeyLogin : undefined}
+        isPasskeyLoading={isPasskeyLoading}
+        onMagicLinkLogin={loginSettings?.magic_link_enabled ? onMagicLinkLogin : undefined}
+        isMagicLinkLoading={isMagicLinkLoading}
+        magicLinkStep={loginSettings?.magic_link_enabled ? magicLinkStep : undefined}
+        magicLinkForm={magicLinkForm}
+        onMagicLinkSubmit={onMagicLinkSubmit}
+        onMagicLinkBack={onMagicLinkBack}
+      />
+      <FloatingActionBar
+        show={showFloatingActionBar}
+        title={t('session.expired')}
+        description={
+          countdown !== null
+            ? t('session.refreshing', { seconds: countdown })
+            : t('session.restart')
+        }
+        onCancel={countdown !== null ? cancelAutoRefresh : undefined}
+        actions={[
+          { label: t('session.refresh'), variant: 'default', onClick: () => restartAuthFlow() },
+        ]}
+      />
+    </>
   )
 }

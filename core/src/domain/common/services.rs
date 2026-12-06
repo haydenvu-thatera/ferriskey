@@ -1,19 +1,24 @@
 use std::sync::Arc;
 
+use crate::domain::authentication::entities::AuthProtocol;
+
+use ferriskey_security::jwt::ports::KeyStoreRepository;
+
 use crate::domain::{
     client::{
+        entities::ClientType,
         ports::{ClientRepository, RedirectUriRepository},
         value_objects::CreateClientRequest,
     },
     common::{
+        console_callback_uri,
         entities::{InitializationResult, StartupConfig, app_errors::CoreError},
         generate_random_string,
         ports::CoreService,
     },
     credential::ports::CredentialRepository,
-    crypto::ports::HasherRepository,
-    jwt::ports::KeyStoreRepository,
-    realm::ports::RealmRepository,
+    crypto::HasherRepository,
+    realm::{entities::RealmScope, ports::RealmRepository},
     role::{
         entities::permission::Permissions, ports::RoleRepository, value_objects::CreateRoleRequest,
     },
@@ -45,6 +50,46 @@ where
     pub(crate) hasher_repository: Arc<H>,
     pub(crate) credential_repository: Arc<CR>,
     pub(crate) redirect_uri_repository: Arc<RU>,
+}
+
+async fn ensure_admin_password_credential<CR, H>(
+    credential_repository: &CR,
+    hasher_repository: &H,
+    user_id: uuid::Uuid,
+    username: &str,
+    password: &str,
+) -> Result<(), CoreError>
+where
+    H: HasherRepository,
+    CR: CredentialRepository,
+{
+    if credential_repository
+        .has_password_credential(user_id)
+        .await
+        .map_err(|_| CoreError::GetPasswordCredentialError)?
+    {
+        tracing::info!(
+            "password credential already exists for user {username}; configured admin password is not applied"
+        );
+        return Ok(());
+    }
+
+    let hash = hasher_repository
+        .hash_password(password)
+        .await
+        .map_err(|e| CoreError::HashPasswordError(e.to_string()))?;
+
+    match credential_repository
+        .create_credential(user_id, "password".to_string(), hash, "".into(), false)
+        .await
+    {
+        Ok(_) => tracing::info!("credential created for user {username}"),
+        Err(error) => {
+            tracing::error!("failed to create password credential for user {username}: {error:?}")
+        }
+    }
+
+    Ok(())
 }
 
 impl<R, K, C, U, RO, UR, H, CR, RU> CoreServiceImpl<R, K, C, U, RO, UR, H, CR, RU>
@@ -103,7 +148,7 @@ where
     ) -> Result<InitializationResult, CoreError> {
         let realm = match self
             .realm_repository
-            .get_by_name(config.master_realm_name.clone())
+            .get_by_name(&config.master_realm_name)
             .await
         {
             Ok(Some(realm)) => {
@@ -115,7 +160,7 @@ where
 
                 let realm = self
                     .realm_repository
-                    .create_realm(config.master_realm_name.clone())
+                    .create_realm(config.master_realm_name.clone(), None)
                     .await?;
 
                 tracing::info!("{} realm created", config.master_realm_name);
@@ -125,7 +170,7 @@ where
                 tracing::info!("creating master realm");
                 let realm = self
                     .realm_repository
-                    .create_realm(config.master_realm_name.clone())
+                    .create_realm(config.master_realm_name.clone(), None)
                     .await?;
 
                 tracing::info!("{} realm created", config.master_realm_name);
@@ -164,6 +209,8 @@ where
                 );
 
                 client
+                    .in_realm(&RealmScope::from_realm(realm.clone()))?
+                    .into_inner()
             }
             Err(_) => {
                 tracing::info!("createing client {:}", config.default_client_id.clone());
@@ -174,12 +221,20 @@ where
                         name: config.default_client_id.clone(),
                         client_id: config.default_client_id.clone(),
                         enabled: true,
-                        protocol: "openid-connect".to_string(),
-                        public_client: false,
+                        protocol: AuthProtocol::OpenIdConnect,
+                        // Browser SPA: no secret to keep, PKCE instead.
+                        public_client: true,
                         service_account_enabled: false,
                         direct_access_grants_enabled: false,
-                        client_type: "confidential".to_string(),
-                        secret: Some(generate_random_string()),
+                        oauth_device_code_grant_enabled: false,
+                        token_exchange_enabled: false,
+                        client_type: ClientType::Public,
+                        secret: None,
+                        require_pkce: true,
+                        consent_required: false,
+                        registration_source:
+                            crate::domain::client::entities::ClientRegistrationSource::Admin,
+                        auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
                     })
                     .await
                     .map_err(|_| CoreError::CreateClientError)?;
@@ -200,6 +255,8 @@ where
             Ok(client) => {
                 tracing::info!("client {:} created", master_realm_client_id.clone());
                 client
+                    .in_realm(&RealmScope::from_realm(realm.clone()))?
+                    .into_inner()
             }
             Err(_) => {
                 tracing::info!("creating client {:}", master_realm_client_id.clone());
@@ -211,12 +268,19 @@ where
                         name: master_realm_client_id.clone(),
                         client_id: master_realm_client_id.clone(),
                         enabled: true,
-                        protocol: "openid-connect".to_string(),
+                        protocol: AuthProtocol::OpenIdConnect,
                         public_client: false,
                         service_account_enabled: false,
                         direct_access_grants_enabled: true,
-                        client_type: "confidential".to_string(),
+                        oauth_device_code_grant_enabled: false,
+                        token_exchange_enabled: false,
+                        client_type: ClientType::Confidential,
                         secret: Some(generate_random_string()),
+                        require_pkce: false,
+                        consent_required: false,
+                        registration_source:
+                            crate::domain::client::entities::ClientRegistrationSource::Admin,
+                        auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(false),
                     })
                     .await
                     .map_err(|_| CoreError::CreateClientError)?;
@@ -224,6 +288,43 @@ where
                 tracing::info!("client {:} created", master_realm_client_id.clone());
 
                 client
+            }
+        };
+
+        match self
+            .client_repository
+            .get_by_client_id("admin-cli".to_string(), realm.id)
+            .await
+        {
+            Ok(_) => {
+                tracing::info!("client admin-cli already exists");
+            }
+            Err(_) => {
+                tracing::info!("creating client admin-cli");
+                self.client_repository
+                    .create_client(CreateClientRequest {
+                        realm_id: realm.id,
+                        name: "admin-cli".to_string(),
+                        client_id: "admin-cli".to_string(),
+                        enabled: true,
+                        protocol: AuthProtocol::OpenIdConnect,
+                        public_client: true,
+                        service_account_enabled: false,
+                        direct_access_grants_enabled: true,
+                        oauth_device_code_grant_enabled: false,
+                        token_exchange_enabled: false,
+                        client_type: ClientType::System,
+                        secret: None,
+                        require_pkce: false,
+                        consent_required: false,
+                        registration_source:
+                            crate::domain::client::entities::ClientRegistrationSource::Admin,
+                        auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                    })
+                    .await
+                    .map_err(|_| CoreError::CreateClientError)?;
+
+                tracing::info!("client admin-cli created");
             }
         };
 
@@ -243,11 +344,12 @@ where
                 let user = self
                     .user_repository
                     .create_user(CreateUserRequest {
-                        email: config.admin_email.clone(),
+                        id: None,
+                        email: Some(config.admin_email.clone()),
                         email_verified: true,
                         enabled: true,
-                        firstname: config.admin_username.clone(),
-                        lastname: config.admin_username.clone(),
+                        firstname: Some(config.admin_username.clone()),
+                        lastname: Some(config.admin_username.clone()),
                         realm_id: realm.id,
                         client_id: None,
                         username: config.admin_username.clone(),
@@ -308,32 +410,23 @@ where
             }
         }
 
-        let hash = self
-            .hasher_repository
-            .hash_password(&config.admin_password)
-            .await
-            .map_err(|e| CoreError::HashPasswordError(e.to_string()))?;
+        ensure_admin_password_credential(
+            self.credential_repository.as_ref(),
+            self.hasher_repository.as_ref(),
+            user.id,
+            &user.username,
+            &config.admin_password,
+        )
+        .await?;
 
-        match self
-            .credential_repository
-            .create_credential(user.id, "password".to_string(), hash, "".into(), false)
-            .await
-        {
-            Ok(_) => {
-                tracing::info!("credential created for user {:}", user.username);
-            }
-            Err(_) => {
-                tracing::info!("credential already exists for user {:}", user.username);
-            }
-        }
-
-        let admin_redirect_patterns = vec![
-            // Pattern regex pour accepter toutes les URLs sur localhost avec n'importe quel port
-            "^http://localhost:[0-9]+/.*",
-            "^/*",
-            "http://localhost:3000/admin",
-            "http://localhost:5173/admin",
-        ];
+        // Exactly one redirect URI: the console's own callback on this deployment's
+        // origin. The previous list seeded `^/*`, a regex accepting every URI, which
+        // handed the master realm's authorization codes to any host an attacker named
+        // (FK-002).
+        let admin_redirect_patterns = vec![console_callback_uri(
+            &config.webapp_url,
+            &config.master_realm_name,
+        )];
 
         let existing_uris = self
             .redirect_uri_repository
@@ -366,6 +459,95 @@ where
             }
         }
 
+        // Ensure security-admin-console exists in every realm, not just master.
+        // This is idempotent: existing clients and URIs are skipped.
+        // It also back-fills realms that were created before this seeding was added.
+        let all_realms = self
+            .realm_repository
+            .fetch_realm()
+            .await
+            .unwrap_or_default();
+
+        for r in &all_realms {
+            if r.id == realm.id {
+                // master is already handled above
+                continue;
+            }
+
+            let console_client = match self
+                .client_repository
+                .get_by_client_id(config.default_client_id.clone(), r.id)
+                .await
+            {
+                Ok(c) => {
+                    tracing::info!("security-admin-console already exists in realm {:}", r.name);
+                    c.in_realm(&RealmScope::from_realm(r.clone()))?.into_inner()
+                }
+                Err(_) => {
+                    tracing::info!("creating security-admin-console for realm {:}", r.name);
+                    match self
+                        .client_repository
+                        .create_client(CreateClientRequest {
+                            realm_id: r.id,
+                            name: config.default_client_id.clone(),
+                            client_id: config.default_client_id.clone(),
+                            enabled: true,
+                            protocol: AuthProtocol::OpenIdConnect,
+                            // Browser SPA: no secret to keep, PKCE instead.
+                            public_client: true,
+                            service_account_enabled: false,
+                            direct_access_grants_enabled: false,
+                            oauth_device_code_grant_enabled: false,
+                            token_exchange_enabled: false,
+                            client_type: ClientType::Public,
+                            secret: None,
+                            require_pkce: true,
+                            consent_required: false,
+                            registration_source:
+                                crate::domain::client::entities::ClientRegistrationSource::Admin,
+                            auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                        })
+                        .await
+                    {
+                        Ok(c) => {
+                            tracing::info!("security-admin-console created for realm {:}", r.name);
+                            c
+                        }
+                        Err(e) => {
+                            tracing::error!(
+                                "failed to create security-admin-console for realm {:}: {:}",
+                                r.name,
+                                e
+                            );
+                            continue;
+                        }
+                    }
+                }
+            };
+
+            let existing_uris = self
+                .redirect_uri_repository
+                .get_by_client_id(console_client.id)
+                .await
+                .unwrap_or_default();
+
+            let callback_uri = console_callback_uri(&config.webapp_url, &r.name);
+
+            if !existing_uris.iter().any(|uri| uri.value == callback_uri)
+                && let Err(e) = self
+                    .redirect_uri_repository
+                    .create_redirect_uri(console_client.id, callback_uri.clone(), true)
+                    .await
+            {
+                tracing::error!(
+                    "failed to create redirect URI '{}' for security-admin-console in realm '{}': {}",
+                    callback_uri,
+                    r.name,
+                    e
+                );
+            }
+        }
+
         Ok(InitializationResult {
             master_realm_id: realm.id,
             admin_role_id: role.id,
@@ -377,6 +559,7 @@ where
 
 #[cfg(test)]
 pub mod tests {
+    use crate::domain::authentication::entities::AuthProtocol;
     use std::panic;
 
     use chrono::Utc;
@@ -384,8 +567,11 @@ pub mod tests {
 
     use crate::domain::realm::entities::RealmId;
     use crate::domain::{
-        authentication::value_objects::Identity, client::entities::Client,
-        common::entities::app_errors::CoreError, realm::entities::Realm, role::entities::Role,
+        authentication::value_objects::Identity,
+        client::entities::{Client, ClientType, MaintenanceSessionStrategy},
+        common::entities::app_errors::CoreError,
+        realm::entities::Realm,
+        role::entities::Role,
         user::entities::User,
     };
 
@@ -394,17 +580,21 @@ pub mod tests {
             id: Uuid::new_v4(),
             realm_id,
             username: "test_user".to_string(),
-            firstname: "John".to_string(),
-            lastname: "Doe".to_string(),
-            email: "test@example.com".to_string(),
+            firstname: Some("John".to_string()),
+            lastname: Some("Doe".to_string()),
+            email: Some("test@example.com".to_string()),
             email_verified: true,
             realm: None,
             client_id: None,
             enabled: true,
             required_actions: Vec::new(),
-            roles: Vec::new(),
+            roles: Some(Vec::new()),
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            failed_login_attempts: 0,
+            locked_until: None,
+            locale: None,
+            federation_provider_id: None,
         }
     }
 
@@ -412,7 +602,7 @@ pub mod tests {
         User {
             id: Uuid::new_v4(),
             username: "test_user".to_string(),
-            email: "test@example.com".to_string(),
+            email: Some("test@example.com".to_string()),
             realm_id: realm.id,
             realm: Some(realm.clone()),
             client_id: None,
@@ -420,10 +610,14 @@ pub mod tests {
             updated_at: Utc::now(),
             enabled: true,
             email_verified: true,
-            firstname: "John".to_string(),
-            lastname: "Doe".to_string(),
+            firstname: Some("John".to_string()),
+            lastname: Some("Doe".to_string()),
             required_actions: Vec::new(),
-            roles: Vec::new(),
+            roles: Some(Vec::new()),
+            failed_login_attempts: 0,
+            locked_until: None,
+            locale: None,
+            federation_provider_id: None,
         }
     }
 
@@ -436,7 +630,7 @@ pub mod tests {
         User {
             id: Uuid::new_v4(),
             username: username.to_string(),
-            email,
+            email: Some(email),
             realm_id: realm.id,
             realm: Some(realm.clone()),
             client_id: None,
@@ -444,10 +638,14 @@ pub mod tests {
             updated_at: Utc::now(),
             enabled,
             email_verified: true,
-            firstname: "John".to_string(),
-            lastname: "Doe".to_string(),
+            firstname: Some("John".to_string()),
+            lastname: Some("Doe".to_string()),
             required_actions: Vec::new(),
-            roles: Vec::new(),
+            roles: Some(Vec::new()),
+            failed_login_attempts: 0,
+            locked_until: None,
+            locale: None,
+            federation_provider_id: None,
         }
     }
 
@@ -466,9 +664,9 @@ pub mod tests {
         User {
             id: Uuid::new_v4(),
             username: username.to_string(),
-            email: email.to_string(),
-            firstname: firstname.to_string(),
-            lastname: lastname.to_string(),
+            email: Some(email.to_string()),
+            firstname: Some(firstname.to_string()),
+            lastname: Some(lastname.to_string()),
             realm_id,
             realm: None,
             client_id: None,
@@ -477,7 +675,11 @@ pub mod tests {
             enabled,
             email_verified: true,
             required_actions: Vec::new(),
-            roles: Vec::new(),
+            roles: Some(Vec::new()),
+            failed_login_attempts: 0,
+            locked_until: None,
+            locale: None,
+            federation_provider_id: None,
         }
     }
 
@@ -485,6 +687,7 @@ pub mod tests {
         Realm {
             id: RealmId::default(),
             name: "test-realm".to_string(),
+            display_name: None,
             settings: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -495,6 +698,7 @@ pub mod tests {
         Realm {
             id: RealmId::default(),
             name: name.to_string(),
+            display_name: None,
             settings: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -511,6 +715,7 @@ pub mod tests {
             realm_id,
             client_id: None,
             client: None,
+            require_mfa: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -531,6 +736,7 @@ pub mod tests {
             realm_id,
             client_id,
             client: None,
+            require_mfa: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -545,18 +751,37 @@ pub mod tests {
         let client = Client {
             id: Uuid::new_v4(),
             client_id: "test-client".to_string(),
-            secret: Some("secret".to_string()),
+            secret: Some(maskass::Masked::new("secret".to_string())),
+            previous_secret: None,
             name: "Test Client".to_string(),
             realm_id,
             enabled: true,
             public_client: false,
             direct_access_grants_enabled: true,
+            oauth_device_code_grant_enabled: false,
+            token_exchange_enabled: false,
+            require_pkce: false,
+            require_pushed_authorization_requests: false,
             service_account_enabled: true,
-            client_type: "confidential".to_string(),
-            protocol: "openid-connect".to_string(),
+            client_type: ClientType::Confidential,
+            protocol: AuthProtocol::OpenIdConnect,
             redirect_uris: None,
+            access_token_lifetime: None,
+            refresh_token_lifetime: None,
+            id_token_lifetime: None,
+            temporary_token_lifetime: None,
+            maintenance_enabled: false,
+            maintenance_reason: None,
+            maintenance_session_strategy: MaintenanceSessionStrategy::default(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            backchannel_logout_uri: None,
+            backchannel_logout_session_required: true,
+            consent_required: false,
+            registration_source: crate::domain::client::entities::ClientRegistrationSource::Admin,
+            token_endpoint_auth_method: crate::domain::client::entities::auth_method::TokenEndpointAuthMethod::ClientSecretBasic,
+            jwks: None,
+            jwks_uri: None,
         };
 
         Identity::Client(client)
@@ -588,5 +813,40 @@ pub mod tests {
             Ok(value) => value,
             Err(error) => panic!("Expected success, but got error: {:?}", error),
         }
+    }
+}
+
+#[cfg(test)]
+mod initialization_tests {
+    use super::*;
+    use crate::domain::{
+        common::services::tests::create_test_user, credential::ports::MockCredentialRepository,
+        crypto::MockHasherRepository, realm::entities::RealmId,
+    };
+    use mockall::predicate::eq;
+
+    #[tokio::test]
+    async fn skips_creating_admin_password_when_one_already_exists() -> Result<(), CoreError> {
+        let user = create_test_user(RealmId::default());
+
+        let mut credential_repository = MockCredentialRepository::new();
+        credential_repository
+            .expect_has_password_credential()
+            .with(eq(user.id))
+            .times(1)
+            .return_once(|_| Box::pin(async move { Ok(true) }));
+
+        let hasher_repository = MockHasherRepository::new();
+
+        ensure_admin_password_credential(
+            &credential_repository,
+            &hasher_repository,
+            user.id,
+            &user.username,
+            "admin-password",
+        )
+        .await?;
+
+        Ok(())
     }
 }

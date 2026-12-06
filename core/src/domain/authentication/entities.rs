@@ -1,103 +1,36 @@
-use std::fmt::Display;
-
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
-use utoipa::ToSchema;
 use uuid::Uuid;
-use webauthn_rs::prelude::{PasskeyAuthentication, PasskeyRegistration};
-
-use crate::domain::realm::entities::RealmId;
-use crate::domain::{
-    authentication::value_objects::Identity, common::generate_timestamp, jwt::entities::JwtClaim,
-    user::entities::RequiredAction,
+use webauthn_rs::prelude::{
+    DiscoverableAuthentication, PasskeyAuthentication, PasskeyRegistration,
 };
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct JwtToken {
-    access_token: String,
-    token_type: String,
-    refresh_token: String,
-    expires_in: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id_token: Option<String>,
-}
+use crate::domain::authentication::assurance::{
+    AcrLoaMap, AcrRequest, FactorUse, LevelOfAssurance, VerifiedFactor, factors_of,
+};
+use crate::domain::authentication::value_objects::CodeChallengeMethod;
+use crate::domain::common::generate_timestamp;
+use crate::domain::jwt::entities::JwtClaim;
+use crate::domain::realm::entities::{RealmId, RealmOwned};
 
-impl JwtToken {
-    pub fn new(
-        access_token: String,
-        token_type: String,
-        refresh_token: String,
-        expires_in: u32,
-        id_token: Option<String>,
-    ) -> Self {
-        Self {
-            access_token,
-            token_type,
-            refresh_token,
-            expires_in,
-            id_token,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct RefreshClaims {
-    pub sub: String,
-    pub exp: usize,
-    pub jti: String,
-}
-
-impl RefreshClaims {
-    pub fn new(sub: String, exp: usize, jti: String) -> Self {
-        Self { sub, exp, jti }
-    }
-}
-
-#[derive(Debug, Clone, Error)]
-pub enum AuthenticationError {
-    #[error("Token not found")]
-    NotFound,
-
-    #[error("Service account not found")]
-    ServiceAccountNotFound,
-
-    #[error("Invalid client")]
-    Invalid,
-
-    #[error("Invalid realm")]
-    InvalidRealm,
-
-    #[error("Invalid client")]
-    InvalidClient,
-
-    #[error("Invalid user")]
-    InvalidUser,
-
-    #[error("Password is invalid")]
-    InvalidPassword,
-
-    #[error("Invalid state")]
-    InvalidState,
-
-    #[error("Invalid refresh token")]
-    InvalidRefreshToken,
-
-    #[error("Internal server error")]
-    InternalServerError,
-
-    #[error("Invalid client secret")]
-    InvalidClientSecret,
-
-    #[error("Invalid authorization request")]
-    InvalidRequest,
-}
+// Plain OAuth2/OIDC domain types now live in the shared `ferriskey-domain` crate.
+// Re-exported here so existing `crate::domain::authentication::entities::*` call sites keep
+// compiling. Types that depend on `webauthn-rs` (WebAuthnChallenge, AuthSession, ...) or on
+// `ferriskey-security` (AuthorizeRequestInput's JwtClaim) stay in `core` — moving them would
+// pull a heavy crypto crate / an internal crate into the leaf `ferriskey-domain`.
+pub use ferriskey_domain::authentication::entities::{
+    AuthCompletion, AuthInput, AuthProtocol, AuthenticateInput, AuthenticateOutput,
+    AuthenticationError, AuthenticationMethod, AuthenticationStepStatus, AuthorizeRequestOutput,
+    CredentialsAuthParams, ExchangeTokenInput, GrantType, JwtToken, RefreshClaims,
+    SsoSessionBinding, TokenIntrospectionResponse,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum WebAuthnChallenge {
     Registration(PasskeyRegistration),
     Authentication(PasskeyAuthentication),
+    DiscoverableAuthentication(DiscoverableAuthentication),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,9 +38,10 @@ pub struct AuthSession {
     pub id: Uuid,
     pub realm_id: RealmId,
     pub client_id: Uuid,
+    pub protocol: AuthProtocol,
     pub redirect_uri: String,
-    pub response_type: String,
-    pub scope: String,
+    pub response_type: Option<String>,
+    pub scope: Option<String>,
     pub state: Option<String>,
     pub nonce: Option<String>,
     pub user_id: Option<Uuid>,
@@ -117,15 +51,66 @@ pub struct AuthSession {
     pub expires_at: DateTime<Utc>,
     pub webauthn_challenge: Option<WebAuthnChallenge>,
     pub webauthn_challenge_issued_at: Option<DateTime<Utc>>,
+    pub compass_flow_id: Option<Uuid>,
+    pub code_challenge: Option<String>,
+    pub code_challenge_method: Option<CodeChallengeMethod>,
+    pub user_session_id: Option<Uuid>,
+    /// The "remember me" choice made on the login page, kept until the login
+    /// completes so the session it opens knows whether to persist.
+    pub remember_me: bool,
+    /// A live SSO session the browser still held when it was sent to the
+    /// login page; a login for the same user re-authenticates into it.
+    pub reauth_session_id: Option<Uuid>,
+    pub consent_token_hash: Option<String>,
+    pub prompt_consent: bool,
+    pub issuer: Option<String>,
+    pub resource: Option<String>,
+    pub max_age: Option<i64>,
+    /// The `acr` values the client asked for, space-separated.
+    pub acr_values: Option<String>,
+    /// Whether the client asked for `acr` as an essential claim: the login
+    /// fails rather than assert a level below it.
+    pub acr_essential: bool,
+    /// The factors answered so far in this login.
+    pub verified_factors: Vec<VerifiedFactor>,
+}
+
+impl AuthSession {
+    pub fn acr_request(&self) -> AcrRequest {
+        AcrRequest::parse(self.acr_values.as_deref())
+    }
+
+    /// The factors `user_id` answered in this login.
+    pub fn factors_of(&self, user_id: Uuid) -> Vec<FactorUse> {
+        factors_of(&self.verified_factors, user_id)
+    }
+
+    /// The level the client asked for that the factors `user_id` answered so
+    /// far do not reach yet.
+    pub fn level_still_owed(&self, user_id: Uuid, map: &AcrLoaMap) -> Option<LevelOfAssurance> {
+        let required = self.acr_request().required_level(map)?;
+        let reached = LevelOfAssurance::of(&self.factors_of(user_id));
+
+        reached
+            .is_none_or(|reached| reached < required)
+            .then_some(required)
+    }
+}
+
+impl RealmOwned for AuthSession {
+    fn realm_id(&self) -> RealmId {
+        self.realm_id
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct AuthSessionParams {
     pub realm_id: RealmId,
     pub client_id: Uuid,
+    pub protocol: AuthProtocol,
     pub redirect_uri: String,
-    pub response_type: String,
-    pub scope: String,
+    pub response_type: Option<String>,
+    pub scope: Option<String>,
     pub state: Option<String>,
     pub nonce: Option<String>,
     pub user_id: Option<Uuid>,
@@ -133,6 +118,15 @@ pub struct AuthSessionParams {
     pub authenticated: bool,
     pub webauthn_challenge: Option<WebAuthnChallenge>,
     pub webauthn_challenge_issued_at: Option<DateTime<Utc>>,
+    pub compass_flow_id: Option<Uuid>,
+    pub code_challenge: Option<String>,
+    pub code_challenge_method: Option<CodeChallengeMethod>,
+    pub prompt_consent: bool,
+    pub issuer: Option<String>,
+    pub resource: Option<String>,
+    pub max_age: Option<i64>,
+    pub acr_values: Option<String>,
+    pub acr_essential: bool,
 }
 
 impl AuthSession {
@@ -144,6 +138,7 @@ impl AuthSession {
             id: Uuid::new_v7(timestamp),
             realm_id: params.realm_id,
             client_id: params.client_id,
+            protocol: params.protocol,
             redirect_uri: params.redirect_uri,
             response_type: params.response_type,
             scope: params.scope,
@@ -156,213 +151,124 @@ impl AuthSession {
             expires_at: now + Duration::minutes(10),
             webauthn_challenge: params.webauthn_challenge,
             webauthn_challenge_issued_at: params.webauthn_challenge_issued_at,
+            compass_flow_id: params.compass_flow_id,
+            code_challenge: params.code_challenge,
+            code_challenge_method: params.code_challenge_method,
+            user_session_id: None,
+            remember_me: false,
+            reauth_session_id: None,
+            consent_token_hash: None,
+            prompt_consent: params.prompt_consent,
+            issuer: params.issuer,
+            resource: params.resource,
+            max_age: params.max_age.filter(|max_age| *max_age >= 0),
+            acr_values: params.acr_values,
+            acr_essential: params.acr_essential,
+            verified_factors: Vec::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
-pub enum GrantType {
-    #[default]
-    #[serde(rename = "authorization_code")]
-    Code,
-
-    #[serde(rename = "password")]
-    Password,
-
-    #[serde(rename = "client_credentials")]
-    Credentials,
-
-    #[serde(rename = "refresh_token")]
-    RefreshToken,
-}
-
-impl Display for GrantType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            GrantType::Code => write!(f, "code"),
-            GrantType::Password => write!(f, "password"),
-            GrantType::Credentials => write!(f, "credentials"),
-            GrantType::RefreshToken => write!(f, "refresh_token"),
-        }
-    }
-}
-
-pub struct AuthInput {
-    pub client_id: String,
-    pub realm_name: String,
-    pub redirect_uri: String,
-    pub response_type: String,
-    pub scope: Option<String>,
-    pub state: Option<String>,
 }
 
 pub struct AuthOutput {
     pub login_url: String,
     pub session: AuthSession,
+    pub registration_enabled: bool,
 }
 
-pub struct ExchangeTokenInput {
-    pub realm_name: String,
-    pub client_id: String,
-    pub client_secret: Option<String>,
-    pub code: Option<String>,
-    pub username: Option<String>,
-    pub password: Option<String>,
-    pub refresh_token: Option<String>,
-    pub base_url: String,
-    pub grant_type: GrantType,
-    pub scope: Option<String>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenUsage {
+    ManagementApi,
+    AnyClient,
 }
 
 pub struct AuthorizeRequestInput {
     pub claims: JwtClaim,
     pub token: String,
+    pub realm_name: Option<String>,
+    pub usage: TokenUsage,
 }
 
-pub struct AuthorizeRequestOutput {
-    pub identity: Identity,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::authentication::assurance::AuthenticationFactor;
 
-pub struct AuthenticateInput {
-    pub realm_name: String,
-    pub client_id: String,
-    pub session_code: Uuid,
-    pub base_url: String,
-    pub auth_method: AuthenticationMethod,
-}
-
-impl AuthenticateInput {
-    pub fn with_user_credentials(
-        realm_name: String,
-        client_id: String,
-        session_code: Uuid,
-        base_url: String,
-        username: String,
-        password: String,
-    ) -> Self {
-        Self {
-            realm_name,
-            client_id,
-            session_code,
-            base_url,
-            auth_method: AuthenticationMethod::UserCredentials { username, password },
-        }
+    fn login(acr_values: Option<&str>) -> AuthSession {
+        AuthSession::new(AuthSessionParams {
+            realm_id: RealmId::default(),
+            client_id: Uuid::new_v4(),
+            protocol: AuthProtocol::OpenIdConnect,
+            redirect_uri: "https://app.example/cb".to_string(),
+            response_type: Some("code".to_string()),
+            scope: Some("openid".to_string()),
+            state: None,
+            nonce: None,
+            user_id: None,
+            code: None,
+            authenticated: false,
+            webauthn_challenge: None,
+            webauthn_challenge_issued_at: None,
+            compass_flow_id: None,
+            code_challenge: None,
+            code_challenge_method: None,
+            prompt_consent: false,
+            issuer: None,
+            resource: None,
+            max_age: None,
+            acr_values: acr_values.map(str::to_string),
+            acr_essential: false,
+        })
     }
 
-    pub fn with_existing_token(
-        realm_name: String,
-        client_id: String,
-        session_code: Uuid,
-        base_url: String,
-        token: String,
-    ) -> Self {
-        Self {
-            realm_name,
-            client_id,
-            session_code,
-            base_url,
-            auth_method: AuthenticationMethod::ExistingToken { token },
-        }
+    #[test]
+    fn a_multi_factor_request_is_owed_until_a_second_factor_is_answered() {
+        let user_id = Uuid::new_v4();
+        let mut session = login(Some("2"));
+        let map = AcrLoaMap::default();
+
+        assert_eq!(
+            session.level_still_owed(user_id, &map),
+            Some(LevelOfAssurance::MultiFactor)
+        );
+
+        session
+            .verified_factors
+            .push(VerifiedFactor::now(user_id, AuthenticationFactor::Password));
+        assert_eq!(
+            session.level_still_owed(user_id, &map),
+            Some(LevelOfAssurance::MultiFactor)
+        );
+
+        session
+            .verified_factors
+            .push(VerifiedFactor::now(user_id, AuthenticationFactor::Otp));
+        assert_eq!(session.level_still_owed(user_id, &map), None);
     }
 
-    pub fn is_token_refresh(&self) -> bool {
-        matches!(self.auth_method, AuthenticationMethod::ExistingToken { .. })
+    #[test]
+    fn a_second_factor_answered_by_another_account_does_not_count() {
+        let user_id = Uuid::new_v4();
+        let mut session = login(Some("2"));
+        session.verified_factors.push(VerifiedFactor::now(
+            Uuid::new_v4(),
+            AuthenticationFactor::HardwareKey,
+        ));
+
+        assert_eq!(
+            session.level_still_owed(user_id, &AcrLoaMap::default()),
+            Some(LevelOfAssurance::MultiFactor)
+        );
     }
 
-    pub fn is_credential_auth(&self) -> bool {
-        matches!(
-            self.auth_method,
-            AuthenticationMethod::UserCredentials { .. }
-        )
+    #[test]
+    fn nothing_is_owed_without_a_request_the_realm_knows() {
+        let user_id = Uuid::new_v4();
+        let map = AcrLoaMap::default();
+
+        assert_eq!(login(None).level_still_owed(user_id, &map), None);
+        assert_eq!(
+            login(Some("urn:example:unknown")).level_still_owed(user_id, &map),
+            None
+        );
     }
-}
-
-pub struct AuthenticateOutput {
-    pub user_id: Uuid,
-    pub status: AuthenticationStepStatus,
-    pub authorization_code: Option<String>,
-    pub temporary_token: Option<String>,
-    pub required_actions: Vec<RequiredAction>,
-    pub redirect_url: Option<String>,
-    pub session_state: Option<String>,
-}
-
-impl AuthenticateOutput {
-    pub fn complete_with_redirect(
-        user_id: Uuid,
-        authorization_code: String,
-        redirect_url: String,
-    ) -> Self {
-        Self {
-            user_id,
-            status: AuthenticationStepStatus::Success,
-            authorization_code: Some(authorization_code),
-            temporary_token: None,
-            required_actions: Vec::new(),
-            redirect_url: Some(redirect_url),
-            session_state: None,
-        }
-    }
-
-    pub fn requires_actions(
-        user_id: Uuid,
-        required_actions: Vec<RequiredAction>,
-        temporary_token: String,
-    ) -> Self {
-        Self {
-            user_id,
-            status: AuthenticationStepStatus::RequiresActions,
-            authorization_code: None,
-            temporary_token: Some(temporary_token),
-            required_actions,
-            redirect_url: None,
-            session_state: None,
-        }
-    }
-
-    pub fn requires_otp_challenge(user_id: Uuid, temporary_token: String) -> Self {
-        Self {
-            user_id,
-            status: AuthenticationStepStatus::RequiresOtpChallenge,
-            authorization_code: None,
-            temporary_token: Some(temporary_token),
-            required_actions: Vec::new(),
-            redirect_url: None,
-            session_state: None,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct CredentialsAuthParams {
-    pub realm_name: String,
-    pub client_id: String,
-    pub session_code: Uuid,
-    pub base_url: String,
-    pub username: String,
-    pub password: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum AuthenticationStepStatus {
-    Success,
-    RequiresActions,
-    RequiresOtpChallenge,
-    Failed,
-}
-
-#[derive(Debug, Clone)]
-pub enum AuthenticationMethod {
-    UserCredentials { username: String, password: String },
-    ExistingToken { token: String },
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DecodedToken {
-    pub sub: String,
-    pub preferred_username: String,
-    pub iss: String,
-    pub azp: Option<String>,
-    pub aud: Option<Vec<String>>,
-    pub scope: Option<String>,
 }

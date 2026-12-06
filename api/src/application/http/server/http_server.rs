@@ -1,30 +1,46 @@
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::time::Duration;
 
-use crate::application::http::abyss::routes::abyss_routes;
-use crate::application::http::authentication::router::authentication_routes;
-use crate::application::http::client::router::client_routes;
-use crate::application::http::realm::router::realm_routes;
-use crate::application::http::role::router::role_routes;
-use crate::application::http::seawatch::router::seawatch_router;
 use crate::application::http::server::app_state::AppState;
 use crate::application::http::server::openapi::ApiDoc;
-use crate::application::http::trident::router::trident_routes;
-use crate::application::http::user::router::user_routes;
-use crate::application::http::webhook::router::webhook_routes;
 use crate::args::Args;
+use ferriskey_api_abyss::routes::abyss_routes;
+use ferriskey_api_account::router::account_routes;
+use ferriskey_api_aegis::router::aegis_routes;
+use ferriskey_api_authentication::router::authentication_routes;
+use ferriskey_api_authz::router::authz_routes;
+use ferriskey_api_broker::router::broker_routes;
+use ferriskey_api_client::router::{client_registration_routes, client_routes};
+use ferriskey_api_compass::router::compass_routes;
+use ferriskey_api_email_template::router::email_template_routes;
+use ferriskey_api_maintenance::router::maintenance_routes;
+use ferriskey_api_organization::router::organization_routes;
+use ferriskey_api_portal_layouts::router::portal_layouts_routes;
+use ferriskey_api_portal_theme::router::portal_theme_routes;
+use ferriskey_api_realm::router::realm_routes;
+use ferriskey_api_role::router::role_routes;
+use ferriskey_api_saml::router::saml_routes;
+use ferriskey_api_seawatch::router::seawatch_router;
+use ferriskey_api_trident::router::trident_routes;
+use ferriskey_api_user::router::user_routes;
+use ferriskey_api_webhook::router::webhook_routes;
 
 use super::config::get_config;
-use crate::application::http::health::health_routes;
-use anyhow::Context;
 use axum::Router;
-use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION};
-use axum::http::{HeaderValue, Method};
+use axum::http::Method;
+use axum::http::header::{
+    ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION,
+};
 use axum::routing::get;
 use axum_cookie::prelude::*;
 use axum_prometheus::PrometheusMetricLayer;
-use ferriskey_core::application::create_service;
+use axum_prometheus::metrics_exporter_prometheus::PrometheusHandle;
+use ferriskey_api_core::cors::CorsOriginResolver;
+use ferriskey_api_health::health_routes;
+use ferriskey_core::application::create_service_with_secrets;
 use ferriskey_core::domain::common::FerriskeyConfig;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::{debug, info_span};
 use utoipa::OpenApi;
 use utoipa_rapidoc::RapiDoc;
@@ -32,9 +48,19 @@ use utoipa_redoc::{Redoc, Servable};
 use utoipa_scalar::{Scalar, Servable as ScalarServable};
 use utoipa_swagger_ui::SwaggerUi;
 
+const PREFLIGHT_MAX_AGE: Duration = Duration::from_secs(600);
+
+// `PrometheusMetricLayer::pair` installs a process-wide recorder and panics on a
+// second call, so every router built in this process shares one pair.
+fn prometheus_pair() -> (PrometheusMetricLayer<'static>, PrometheusHandle) {
+    static PAIR: OnceLock<(PrometheusMetricLayer<'static>, PrometheusHandle)> = OnceLock::new();
+    PAIR.get_or_init(PrometheusMetricLayer::pair).clone()
+}
+
 pub async fn state(args: Arc<Args>) -> Result<AppState, anyhow::Error> {
     let ferriskey_config: FerriskeyConfig = FerriskeyConfig::from(args.as_ref().clone());
-    let service = create_service(ferriskey_config).await?;
+    let service =
+        create_service_with_secrets(ferriskey_config, &args.secrets_encryption_keys).await?;
 
     Ok(AppState::new(args, service))
 }
@@ -43,23 +69,32 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, anyhow::Error> {
 pub fn router(state: AppState) -> Result<Router, anyhow::Error> {
     let trace_layer = tower_http::trace::TraceLayer::new_for_http().make_span_with(
         |request: &axum::extract::Request| {
+            let method = request.method().as_str();
+            let path = request
+                .extensions()
+                .get::<axum::extract::MatchedPath>()
+                .map(|p| p.as_str())
+                .unwrap_or(request.uri().path());
+            let otel_name = format!("{method} {path}");
             let uri: String = request.uri().to_string();
-            info_span!("http_request", method = ?request.method(), uri)
+            info_span!("http_request", method, uri, otel.name = %otel_name)
         },
     );
 
-    let allowed_origins = state
-        .args
-        .server
-        .allowed_origins
-        .iter()
-        .map(|origin| {
-            HeaderValue::from_str(origin)
-                .with_context(|| format!("Invalid origin in configuration: '{}'", origin))
-        })
-        .collect::<anyhow::Result<Vec<HeaderValue>>>()?;
+    let resolver = Arc::new(
+        CorsOriginResolver::new(
+            Arc::new(state.service.clone()),
+            state.args.server.root_path.clone(),
+            &state.args.server.allowed_origins,
+            state.web_origin_cache.clone(),
+        )
+        .map_err(|error| anyhow::anyhow!("Invalid origin in ALLOWED_ORIGINS: {error}"))?,
+    );
 
-    debug!("Allowed origins: {:?}", allowed_origins);
+    debug!(
+        "Bootstrap allowed origins: {:?}",
+        state.args.server.allowed_origins
+    );
 
     let cors = CorsLayer::new()
         .allow_methods([
@@ -70,7 +105,17 @@ pub fn router(state: AppState) -> Result<Router, anyhow::Error> {
             Method::PATCH,
             Method::OPTIONS,
         ])
-        .allow_origin(allowed_origins)
+        .allow_origin(AllowOrigin::async_predicate(move |origin, parts| {
+            let resolver = Arc::clone(&resolver);
+            let path = parts.uri.path().to_owned();
+
+            async move {
+                match origin.to_str() {
+                    Ok(origin) => resolver.is_allowed(&path, origin).await,
+                    Err(_) => false,
+                }
+            }
+        }))
         .allow_headers([
             AUTHORIZATION,
             CONTENT_TYPE,
@@ -78,9 +123,14 @@ pub fn router(state: AppState) -> Result<Router, anyhow::Error> {
             ACCEPT,
             LOCATION,
         ])
-        .allow_credentials(true);
+        // The console reads the filename an export chose out of this header.
+        // A cross-origin response hides every header the server does not name
+        // here, so without it the download falls back to a generic name.
+        .expose_headers([CONTENT_DISPOSITION])
+        .allow_credentials(true)
+        .max_age(PREFLIGHT_MAX_AGE);
 
-    let (prometheus_layer, metric_handle) = PrometheusMetricLayer::pair();
+    let (prometheus_layer, metric_handle) = prometheus_pair();
 
     let mut openapi = ApiDoc::openapi();
     let mut paths = openapi.paths.clone();
@@ -94,6 +144,8 @@ pub fn router(state: AppState) -> Result<Router, anyhow::Error> {
 
     let root_path = state.args.server.root_path.clone();
     let api_docs_url = format!("{}/api-docs/openapi.json", root_path);
+
+    let authz_enabled = state.args.authz_enabled;
 
     let router = axum::Router::new()
         .merge(Scalar::with_url(
@@ -109,14 +161,30 @@ pub fn router(state: AppState) -> Result<Router, anyhow::Error> {
         .route(&format!("{}/config", root_path), get(get_config))
         .merge(realm_routes(state.clone()))
         .merge(client_routes(state.clone()))
+        .merge(client_registration_routes(state.clone()))
+        .merge(account_routes(state.clone()))
         .merge(user_routes(state.clone()))
         .merge(authentication_routes(state.clone(), &root_path))
         .merge(role_routes(state.clone()))
         .merge(webhook_routes(state.clone()))
+        .merge(maintenance_routes(state.clone()))
+        .merge(email_template_routes(state.clone()))
+        .merge(portal_theme_routes(state.clone()))
+        .merge(portal_layouts_routes(state.clone()))
         .merge(trident_routes(state.clone()))
         .merge(seawatch_router(state.clone()))
+        .merge(compass_routes(state.clone()))
         .merge(abyss_routes(state.clone()))
+        .merge(aegis_routes(state.clone()))
+        .merge(broker_routes(state.clone(), &root_path))
+        .merge(saml_routes(state.clone(), &root_path))
+        .merge(organization_routes(state.clone()))
         .merge(health_routes(&root_path))
+        .merge(if authz_enabled {
+            authz_routes(state.clone())
+        } else {
+            axum::Router::new()
+        })
         .route(
             &format!("{}/metrics", root_path),
             get(|| async move { metric_handle.render() }),

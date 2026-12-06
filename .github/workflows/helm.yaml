@@ -11,17 +11,19 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   helm:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: set up helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
 
       - name: log-in to ghcr
         run: |
@@ -34,7 +36,7 @@ jobs:
           tag_version="${tag//ferriskey-/}"
           chart_version="$(yq .version charts/ferriskey/Chart.yaml)"
           if [ "$tag_version" != "$chart_version" ]; then
-            echo "Tag version `$tag_version` does not match chart version `$chart_version`"
+            echo "Tag version '${tag_version}' does not match chart version '${chart_version}'"
             exit 1
           fi
           echo "version=$tag_version" >> "$GITHUB_OUTPUT"

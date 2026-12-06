@@ -1,45 +1,49 @@
+import LoaderSpinner from '@/components/ui/loader-spinner'
 import { XCircle } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { AuthShellCenter } from '../components/auth-shell'
+import { AUTH_NAMESPACE } from '../constants'
 
 export interface PageCallbackProps {
   code?: string | null
   setup: boolean
+  errorMessage?: string | null
 }
 
-export default function PageCallback({ code, setup }: PageCallbackProps) {
+export default function PageCallback({ code, setup, errorMessage }: PageCallbackProps) {
+  const { t } = useTranslation(AUTH_NAMESPACE)
+
+  if (errorMessage) {
+    return <ErrorState message={errorMessage} />
+  }
+
   if (setup && !code) {
-    return <ErrorCode />
+    return <ErrorState message={t('callback.missing_code')} />
   }
 
   return (
-    <div>
-      <h1>Page callback</h1>
-      <p>{code}</p>
-    </div>
+    <AuthShellCenter>
+      <LoaderSpinner />
+    </AuthShellCenter>
   )
 }
 
-function ErrorCode() {
+function ErrorState({ message }: { message: string }) {
+  const { t } = useTranslation(AUTH_NAMESPACE)
+
   return (
-    <div className='rounded-md bg-red-50 p-4'>
-      <div className='flex'>
-        <div className='shrink-0'>
-          <XCircle aria-hidden='true' className='size-5 text-red-400' />
-        </div>
-        <div className='ml-3'>
-          <h3 className='text-sm font-medium text-red-800'>
-            There were 2 errors with your submission
-          </h3>
-          <div className='mt-2 text-sm text-red-700'>
-            <ul role='list' className='list-disc space-y-1 pl-5'>
-              <li>Your password must be at least 8 characters</li>
-              <li>
-                Your password must include at least one pro wrestling finishing
-                move
-              </li>
-            </ul>
+    <AuthShellCenter>
+      <div className='relative z-10 w-full max-w-md rounded-md border border-destructive/30 bg-destructive/10 p-4 text-destructive'>
+        <div className='flex gap-3'>
+          <div className='shrink-0 pt-0.5'>
+            <XCircle aria-hidden='true' className='size-5' />
+          </div>
+          <div className='space-y-1'>
+            <h3 className='text-sm font-medium'>{t('callback.error_title')}</h3>
+            <p className='text-sm'>{message}</p>
           </div>
         </div>
       </div>
-    </div>
+    </AuthShellCenter>
   )
 }

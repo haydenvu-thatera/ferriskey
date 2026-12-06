@@ -16,6 +16,7 @@ node_modules
 
 # project
 /docs
+/libs/ferriskey-saml/fuzz
 /infrastructure
 *.md
 LICENSE

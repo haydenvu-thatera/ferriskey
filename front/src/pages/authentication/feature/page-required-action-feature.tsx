@@ -1,29 +1,20 @@
+import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router'
 import PageRequiredAction from '../ui/page-required-action'
-import { useAuth } from '@/hooks/use-auth'
-import { useEffect, useState } from 'react'
+import { AUTH_NAMESPACE } from '../constants'
 
 export default function PageRequiredActionFeature() {
   const [searchParams] = useSearchParams()
-  const { setAuthToken } = useAuth()
+  const { t } = useTranslation(AUTH_NAMESPACE)
   const execution = searchParams.get('execution')
-  const token = searchParams.get('client_data')
 
-  const [isTokenSet, setIsTokenSet] = useState(false)
-
-  useEffect(() => {
-    if (token && !isTokenSet) {
-      setIsTokenSet(true)
-    }
-  }, [token, setAuthToken, isTokenSet])
-
-  if (!token && !isTokenSet) {
-    return <div>Loading ...</div>
+  if (!execution) {
+    return <div>{t('required_action.loading')}</div>
   }
 
   return (
     <div>
-      <PageRequiredAction execution={execution ?? ''} />
+      <PageRequiredAction execution={execution} />
     </div>
   )
 }

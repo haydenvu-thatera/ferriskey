@@ -1,0 +1,269 @@
+settings:
+  title: Realm Settings
+  description: Global configuration of the realm {{name}}.
+  not_found:
+    title: Realm not found
+    description: It may have been deleted, or your account no longer has access to it.
+  tabs:
+    general: General
+    login: Login
+    tokens: Tokens
+    mcp: MCP
+    password_policy: Password Policy
+    maintenance: Maintenance
+    keys: Keys
+  save:
+    title_one: '{{count}} unsaved change'
+    title_other: '{{count}} unsaved changes'
+    description: Review the realm configuration before applying the changes.
+    cancel: Discard
+    action: Save changes
+  toast:
+    updated: Realm updated successfully.
+    deleted: 'Realm "{{name}}" has been deleted.'
+    policy_updated: Password policy updated successfully
+    policy_failed: Failed to update password policy
+    owners_failed: Failed to update resource owners
+    key_rotated: Signing key rotated.
+    key_rotate_failed: Failed to rotate the signing key
+    key_revoked: Signing key revoked.
+    key_revoke_failed: Failed to revoke the signing key
+
+general:
+  identity:
+    title: Realm identity
+  name:
+    label: Realm name
+    description: Immutable after creation — it appears in every URL of this realm.
+  display_name:
+    label: Display name
+    description: Human-readable name shown in the console and the login screens. Leave empty to use the realm name.
+  signing_algorithm:
+    label: Default signing algorithm
+    description: Algorithm used to sign the tokens issued by this realm.
+    note: 'Read-only: the console never sends this setting, and the OpenID discovery document of this realm announces one algorithm only.'
+  danger:
+    label: Delete this realm
+    description: Once deleted, every client, account, role and session of this realm is permanently removed.
+    # Same warning on the master realm, which the API refuses to delete.
+    description_master: Once deleted, every client, account, role and session of this realm is permanently removed. The master realm cannot be deleted.
+    button: Delete realm
+    confirm_title: Delete realm
+    confirm_description: 'This will permanently delete the realm "{{name}}" and all its data including users, clients, and roles.'
+
+login:
+  identifiers:
+    title: Login identifiers
+    description: What users type to authenticate.
+    field:
+      label: Login identifiers
+      description: Which identifiers users may sign in with. Order sets precedence.
+    # Screen-reader label of the ordered card picker.
+    picker_label: Login identifiers
+    min_selected: Select at least one login identifier
+  # Keyed on the LoginAlias value the API returns. Translate the label, never the key.
+  alias:
+    username:
+      label: Username
+      description: The account username.
+    email:
+      label: Email
+      description: The verified email address of the account.
+  capabilities:
+    title: Authentication capabilities
+    description: What users can do from the login screen.
+    user_registration:
+      label: User Registration
+      description: Allow users to register themselves through the login page.
+    email_verification:
+      label: Email Verification
+      description: Require users to verify their email address before they can sign in.
+    forgot_password:
+      label: Forgot Password
+      description: Show a forgot password link on the login page.
+    remember_me:
+      label: Remember Me
+      description: Show a remember me checkbox on the login page.
+    passkey:
+      label: Passkey Authentication
+      description: Allow users to sign in with a passkey instead of a password.
+    magic_link:
+      label: Magic Link
+      description: Allow users to sign in via a magic link sent by email.
+  account_chooser:
+    title: Account chooser
+    description: How the sign-in page treats people who already signed in with an account on this browser.
+    enabled:
+      label: Offer an account chooser
+      description: A person who has signed in with one or more accounts on this browser can pick one of them instead of typing their credentials again.
+    show_email:
+      label: Show masked email addresses
+      description: The chooser shows a masked email address next to each account. Turn it on only if the name alone is not enough to tell accounts apart.
+  magic_link_ttl:
+    label: Magic Link TTL
+    description: How long a magic link remains valid, in minutes.
+    # Unit shown right of the number input; it inflects with the value typed.
+    unit_one: minute
+    unit_other: minutes
+
+tokens:
+  title: Default token lifetimes
+  description: Inherited by every client of this realm that does not override them.
+  access:
+    label: Access Token Lifetime
+    description: How long access tokens remain valid.
+  refresh:
+    label: Refresh Token Lifetime
+    description: How long refresh tokens remain valid.
+  id:
+    label: ID Token Lifetime
+    description: How long ID tokens remain valid.
+  temporary:
+    label: Temporary Token Lifetime
+    description: How long temporary tokens remain valid — password reset, for example.
+
+mcp:
+  title: MCP / Client registration
+  description: How MCP clients and other third-party applications can register against this realm, and which resources they may request tokens for.
+  cimd:
+    label: Client ID Metadata Documents
+    description: Accept an https URL as a client_id and fetch the client metadata from it. Such clients always require consent.
+  dcr:
+    label: Dynamic Client Registration
+    description: Let applications register themselves anonymously through the registration endpoint. Such clients always require consent.
+  hosts:
+    label: Allowed metadata document hosts
+    description: Hosts a client_id URL may point to. Leave empty to refuse every metadata document.
+    placeholder: client.example.com
+  resources:
+    label: Allowed resources
+    description: Resource indicators clients may request an audience for. Absolute https URLs, or http on a loopback host, without fragment. An owner, a confidential client registered by an administrator, may then exchange tokens for that resource.
+    placeholder: https://mcp.example.com
+    owner:
+      none: No owner
+      aria: Owner of {{entry}}
+  add: Add
+  remove: Remove {{entry}}
+  authorization:
+    title: Authorization requests
+    description: How clients of this realm send their authorization requests.
+  par:
+    label: Require pushed authorization requests
+    description: Refuse authorization requests that were not pushed to the PAR endpoint first (RFC 9126). Applies to every client of the realm, whatever its own setting.
+
+policy:
+  title: Password Policy
+  description: Rules applied to the passwords of the accounts of this realm.
+  error:
+    title: Failed to load password policy
+    description: The realm has no password policy the console can read.
+  min_length:
+    label: Minimum Length
+    description: The minimum number of characters required.
+    # Unit shown right of the number input; it inflects with the value typed.
+    unit_one: character
+    unit_other: characters
+  requirements:
+    uppercase:
+      label: Require Uppercase
+      description: Force users to include at least one uppercase letter.
+    lowercase:
+      label: Require Lowercase
+      description: Force users to include at least one lowercase letter.
+    number:
+      label: Require Number
+      description: Force users to include at least one numeric digit.
+    special:
+      label: Require Special Character
+      description: 'Force users to include at least one special character (!@#$%…).'
+  max_age:
+    label: Password Expiry
+    description: Force a password change after this many days. 0 to disable.
+    unit_one: day
+    unit_other: days
+  entropy:
+    label: Minimum Entropy
+    description: Reject passwords weaker than this Shannon entropy. 0 to disable — CNIL deliberation 2022-100 suggests 80.
+    unit_one: bit
+    unit_other: bits
+  forbid_common:
+    label: Forbid Common Passwords
+    description: Reject passwords from the common-password list, and those reusing the username or the email address.
+  check_breached:
+    label: Check Breached Passwords
+    description: Reject passwords reported as breached. Without an external provider configured, this setting has no effect.
+
+maintenance:
+  notice: 'These entries add to the whitelist of each client: they allow authentication on every client of this realm placed under maintenance.'
+  title: Default maintenance members
+  description: Accounts and roles always allowed during a maintenance of this realm.
+  users:
+    label: Users
+    description: Individual accounts always allowed during maintenance.
+    add: Add a user
+    search_placeholder: Search users…
+    empty_hint: No users available.
+    exhausted_hint: Every account of this realm is already allowed.
+  roles:
+    label: Roles
+    description: Everyone holding one of these roles is allowed during maintenance.
+    add: Add a role
+    search_placeholder: Search roles…
+    empty_hint: No roles available.
+    exhausted_hint: Every role of this realm is already allowed.
+
+keys:
+  title: Signing keys
+  description: Keys this realm uses to sign tokens and SAML documents. A rotated key stays published until it retires, so the tokens it already signed keep verifying.
+  error:
+    title: Failed to load signing keys
+    description: The console could not read the signing keys of this realm.
+  empty:
+    title: No signing keys
+    hint: This realm has no signing key yet.
+  table:
+    kid: Key ID
+    algorithm: Algorithm
+    status: Status
+    created_at: Created
+    retire_at: Retires
+    revoked_at: Revoked
+    actions: Actions
+    none: '-'
+    copy_kid: Copy key ID {{kid}}
+  status:
+    active:
+      label: Active
+      description: Signs the new tokens of this realm.
+    passive:
+      label: Passive
+      description: Rotated out but still published, so tokens it signed keep verifying until it retires.
+    retired:
+      label: Retired
+      description: No longer published; tokens it signed can no longer be verified.
+    revoked:
+      label: Revoked
+      description: Withdrawn at once; tokens it signed are rejected.
+  dialog:
+    cancel: Cancel
+  rotate:
+    button: Rotate key
+    confirm_title: Rotate the signing key?
+    confirm_description: A new key becomes active and signs every new token. The previous key stays published until it retires, so the tokens it already signed keep verifying.
+    confirm_action: Rotate
+  revoke:
+    button: Revoke
+    confirm_title: Revoke this signing key?
+    confirm_description_active: This is the active key. Revoking it installs a new active key, and the tokens signed by the revoked one stop working immediately.
+    confirm_description_passive: Tokens signed by this key stop working immediately, even though it was still published.
+    consequence_tokens: Every token signed by this key is rejected at once.
+    consequence_irreversible: A revoked key cannot be restored.
+    confirm_action: Revoke key
+
+validation:
+  cimd_host_invalid: Enter a bare host name, without scheme or path
+  resource_invalid: Enter an absolute https URL, or an http URL on a loopback host, without fragment
+  entry_duplicate: This entry is already in the list
+  # "max" is the length limit the console enforces before sending the realm; it is a constant, so
+  # this sentence is always plural.
+  display_name_max: Display name must be at most {{max}} characters
